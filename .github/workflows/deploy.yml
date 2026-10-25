@@ -102,6 +102,9 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           host: 100.66.220.72
+          # Port 22 na Tailscale obsluguje Tailscale SSH i odrzuca tag:ci.
+          # 2222 zostaje przy sshd i kluczu deploy.
+          port: 2222
           username: suchokrates1
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           envs: APP_IMAGE,GHCR_TOKEN
