@@ -116,9 +116,10 @@ Prowadzenie zajęć z tworzenia podcastów w ramach projektu ShareOko III - grud
 **Termin płatności (dni)** - ile dni ma kontrahent na zapłatę (np. 14)
 
 **Sposób płatności:**
-- Przelew (1) - zalecane
-- Gotówka (2)
-- Karta płatnicza (6)
+- Przelew (6) - zalecane
+- Gotówka (1)
+- Karta płatnicza (2)
+- Płatność mobilna (7)
 
 ### 7. Numeracja faktur
 

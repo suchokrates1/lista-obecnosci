@@ -358,9 +358,10 @@
           </div>
           <div class="col-md-6 form-floating">
             <select class="form-select" id="invoice_payment_method" name="invoice_payment_method">
-              <option value="1" {% if values.invoice_payment_method == '1' %}selected{% endif %}>Przelew</option>
-              <option value="2" {% if values.invoice_payment_method == '2' %}selected{% endif %}>Gotówka</option>
-              <option value="6" {% if values.invoice_payment_method == '6' %}selected{% endif %}>Karta płatnicza</option>
+              <option value="6" {% if values.invoice_payment_method == '6' %}selected{% endif %}>Przelew</option>
+              <option value="1" {% if values.invoice_payment_method == '1' %}selected{% endif %}>Gotówka</option>
+              <option value="2" {% if values.invoice_payment_method == '2' %}selected{% endif %}>Karta płatnicza</option>
+              <option value="7" {% if values.invoice_payment_method == '7' %}selected{% endif %}>Płatność mobilna</option>
             </select>
             <label for="invoice_payment_method">Sposób płatności:</label>
           </div>

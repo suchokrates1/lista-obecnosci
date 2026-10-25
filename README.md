@@ -89,7 +89,7 @@ Configure the following variables:
   - `INVOICE_VAT_EXEMPTION_REASON` – legal basis for VAT exemption
   - `INVOICE_PKWIU` – optional PKWiU code
   - `INVOICE_PAYMENT_DEADLINE_DAYS` – payment deadline in days (default: 14)
-  - `INVOICE_PAYMENT_METHOD` – payment method code (1=transfer, 2=cash, 6=card)
+  - `INVOICE_PAYMENT_METHOD` – payment method code (6=transfer, 1=cash, 2=card, 7=mobile)
   - `INVOICE_PAYMENT_DESCRIPTION` – payment title for transfer
   - `INVOICE_ISSUE_PLACE` – place of issue shown on the invoice
 

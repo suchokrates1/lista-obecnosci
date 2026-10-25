@@ -46,7 +46,7 @@ def upgrade():
         {'key': 'invoice_currency', 'value': 'PLN'},
         {'key': 'invoice_vat_rate', 'value': '23'},  # VAT percentage
         {'key': 'invoice_payment_deadline_days', 'value': '14'},
-        {'key': 'invoice_payment_method', 'value': '1'},  # 1 = przelew
+        {'key': 'invoice_payment_method', 'value': '6'},  # 6 = przelew
         
         # Invoice numbering
         {'key': 'invoice_number_prefix', 'value': 'FV'},

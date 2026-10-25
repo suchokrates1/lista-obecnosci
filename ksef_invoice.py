@@ -37,10 +37,10 @@ MONTH_NAMES = {
 }
 
 PAYMENT_METHOD_LABELS = {
-    "1": "Przelew",
-    "2": "Gotówka",
-    "6": "Karta płatnicza",
-    "7": "Inna",
+    "1": "Gotówka",
+    "2": "Karta płatnicza",
+    "6": "Przelew",
+    "7": "Płatność mobilna",
 }
 
 
@@ -70,6 +70,29 @@ def prettify_xml(elem: ET.Element) -> str:
     return reparsed.toprettyxml(indent="  ", encoding="utf-8").decode("utf-8")
 
 
+def _deep_copy_element(element: Optional[ET.Element]) -> Optional[ET.Element]:
+    if element is None:
+        return None
+    return ET.fromstring(ET.tostring(element, encoding="utf-8"))
+
+
+def _fa3_name(name: str) -> str:
+    return f"{{{KSEF_FA3_NS}}}{name}"
+
+
+def _find_required_text(parent: ET.Element, path: str, namespaces: Dict[str, str]) -> str:
+    value = parent.findtext(path, namespaces=namespaces)
+    if value in (None, ""):
+        raise ValueError(f"Missing required FA(3) field: {path}")
+    return value
+
+
+def _correction_invoice_number(original_invoice_number: str, correction_date: datetime) -> str:
+    sanitized = re.sub(r"[^A-Za-z0-9/-]+", "-", original_invoice_number.strip()).strip("-")
+    timestamp = correction_date.strftime("%Y%m%d%H%M%S")
+    return f"KOR-{sanitized.replace('/', '-')}-{timestamp}"
+
+
 @dataclass
 class InvoiceData:
     issuer_name: str = ""
@@ -96,7 +119,7 @@ class InvoiceData:
     issue_date: datetime = field(default_factory=datetime.now)
     sale_date: datetime = field(default_factory=datetime.now)
     payment_deadline: datetime = field(default_factory=lambda: datetime.now() + timedelta(days=14))
-    payment_method: str = "1"
+    payment_method: str = "6"
     issue_place: str = ""
 
     service_name: str = ""
@@ -166,7 +189,7 @@ def load_invoice_settings_from_env() -> Dict[str, str]:
         ),
         "invoice_pkwiu": os.getenv("INVOICE_PKWIU", "85.59.19.0"),
         "invoice_payment_deadline_days": os.getenv("INVOICE_PAYMENT_DEADLINE_DAYS", "14"),
-        "invoice_payment_method": os.getenv("INVOICE_PAYMENT_METHOD", "1"),
+        "invoice_payment_method": os.getenv("INVOICE_PAYMENT_METHOD", "6"),
         "invoice_payment_description": os.getenv("INVOICE_PAYMENT_DESCRIPTION", ""),
         "invoice_issue_place": os.getenv("INVOICE_ISSUE_PLACE", ""),
         "invoice_number_prefix": os.getenv("INVOICE_NUMBER_PREFIX", "FV"),
@@ -429,6 +452,80 @@ def create_invoice_from_monthly_report(
     invoice.payment_description = settings["invoice_payment_description"] or invoice.service_name
     invoice.calculate_amounts()
     return invoice
+
+
+def create_payment_method_correction_xml(
+    original_invoice_xml: str,
+    *,
+    original_ksef_number: str,
+    corrected_payment_method: str = "6",
+    reason: str = "korekta formy płatności - przelew",
+    correction_type: str = "1",
+    correction_date: Optional[datetime] = None,
+) -> str:
+    correction_date = correction_date or datetime.now()
+    namespaces = {"fa": KSEF_FA3_NS}
+    root = ET.fromstring(original_invoice_xml)
+
+    original_invoice_number = _find_required_text(root, "fa:Fa/fa:P_2", namespaces)
+    original_issue_date = _find_required_text(root, "fa:Fa/fa:P_1", namespaces)
+    currency = _find_required_text(root, "fa:Fa/fa:KodWaluty", namespaces)
+
+    issue_place = root.findtext("fa:Fa/fa:P_1M", namespaces=namespaces) or ""
+    adnotacje = root.find("fa:Fa/fa:Adnotacje", namespaces)
+    if adnotacje is None:
+        raise ValueError("Missing required FA(3) element: Fa/Adnotacje")
+
+    podmiot1 = root.find("fa:Podmiot1", namespaces)
+    podmiot2 = root.find("fa:Podmiot2", namespaces)
+    if podmiot1 is None or podmiot2 is None:
+        raise ValueError("Missing required FA(3) party data")
+
+    ET.register_namespace("", KSEF_FA3_NS)
+    ET.register_namespace("xsi", XSI_NS)
+    ET.register_namespace("xsd", XSD_NS)
+    ET.register_namespace("etd", ETD_NS)
+
+    correction_root = ET.Element(_fa3_name("Faktura"))
+
+    naglowek = ET.SubElement(correction_root, "Naglowek")
+    kod_formularza = ET.SubElement(naglowek, "KodFormularza")
+    kod_formularza.set("kodSystemowy", "FA (3)")
+    kod_formularza.set("wersjaSchemy", "1-0E")
+    kod_formularza.text = "FA"
+    ET.SubElement(naglowek, "WariantFormularza").text = "3"
+    ET.SubElement(naglowek, "DataWytworzeniaFa").text = correction_date.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ET.SubElement(naglowek, "SystemInfo").text = "Lista Obecnosci"
+
+    correction_root.append(_deep_copy_element(podmiot1))
+    correction_root.append(_deep_copy_element(podmiot2))
+
+    fa = ET.SubElement(correction_root, "Fa")
+    ET.SubElement(fa, "KodWaluty").text = currency
+    ET.SubElement(fa, "P_1").text = correction_date.strftime("%Y-%m-%d")
+    if issue_place:
+        ET.SubElement(fa, "P_1M").text = issue_place
+    ET.SubElement(fa, "P_2").text = _correction_invoice_number(original_invoice_number, correction_date)
+    ET.SubElement(fa, "P_15").text = "0"
+    fa.append(_deep_copy_element(adnotacje))
+    ET.SubElement(fa, "RodzajFaktury").text = "KOR"
+    ET.SubElement(fa, "PrzyczynaKorekty").text = reason
+    ET.SubElement(fa, "TypKorekty").text = correction_type
+
+    dane_fa_korygowanej = ET.SubElement(fa, "DaneFaKorygowanej")
+    ET.SubElement(dane_fa_korygowanej, "DataWystFaKorygowanej").text = original_issue_date
+    ET.SubElement(dane_fa_korygowanej, "NrFaKorygowanej").text = original_invoice_number
+    ET.SubElement(dane_fa_korygowanej, "NrKSeF").text = "1"
+    ET.SubElement(dane_fa_korygowanej, "NrKSeFFaKorygowanej").text = original_ksef_number
+
+    platnosc = ET.SubElement(fa, "Platnosc")
+    ET.SubElement(platnosc, "FormaPlatnosci").text = corrected_payment_method
+
+    stopka = root.find("fa:Stopka", namespaces)
+    if stopka is not None:
+        correction_root.append(_deep_copy_element(stopka))
+
+    return prettify_xml(correction_root)
 
 
 def generate_fa3_xml(invoice: InvoiceData) -> str:

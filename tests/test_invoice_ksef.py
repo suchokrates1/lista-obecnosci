@@ -1,11 +1,16 @@
 import os
+from datetime import datetime
 from pathlib import Path
 
 from pypdf import PdfReader
 
 from ksef_client import resolve_ksef_token
-from invoice_pdf import generate_invoice_pdf
-from ksef_invoice import create_invoice_from_monthly_report, generate_fa3_xml
+from invoice_pdf import generate_correction_pdf_from_xml, generate_invoice_pdf
+from ksef_invoice import (
+    create_invoice_from_monthly_report,
+    create_payment_method_correction_xml,
+    generate_fa3_xml,
+)
 
 
 def test_create_invoice_matches_vest_media_numbering_and_dates(monkeypatch):
@@ -160,7 +165,7 @@ def test_generate_fa3_xml_for_vat_exempt_invoice(monkeypatch):
         "INVOICE_VAT_RATE": "zw",
         "INVOICE_VAT_EXEMPTION_REASON": "Zwolnienie na podstawie art. 113 ust. 1 lub 9 Ustawy o VAT",
         "INVOICE_PKWIU": "85.59.19.0",
-        "INVOICE_PAYMENT_METHOD": "1",
+        "INVOICE_PAYMENT_METHOD": "6",
         "INVOICE_NUMBER_PREFIX": "FV",
         "INVOICE_NUMBER_COUNTER": "1",
     }
@@ -182,6 +187,8 @@ def test_generate_fa3_xml_for_vat_exempt_invoice(monkeypatch):
     assert "PKWiU 85.59.19.0" in xml
     assert "<DaneIdentyfikacyjne>" in xml
     assert "<AdresKoresp>" in xml
+    assert "<FormaPlatnosci>6</FormaPlatnosci>" in xml
+    assert invoice.payment_method_label == "Przelew"
 
 
 def test_resolve_ksef_token_prefers_environment_specific_value(monkeypatch):
@@ -218,7 +225,7 @@ def test_generate_invoice_pdf_embeds_unicode_font(monkeypatch):
         "INVOICE_VAT_RATE": "zw",
         "INVOICE_VAT_EXEMPTION_REASON": "Zwolnienie na podstawie art. 113 ust. 1 lub 9 Ustawy o VAT",
         "INVOICE_PKWIU": "85.59.19.0",
-        "INVOICE_PAYMENT_METHOD": "1",
+        "INVOICE_PAYMENT_METHOD": "6",
         "INVOICE_NUMBER_PREFIX": "A1",
         "INVOICE_NUMBER_COUNTER": "1",
     }
@@ -241,6 +248,95 @@ def test_generate_invoice_pdf_embeds_unicode_font(monkeypatch):
     assert "Nabywca" in extracted_text
     assert "Rozliczenie VAT (PLN)" in extracted_text
     assert "Do zapłaty" in extracted_text
+    assert "przelew" in extracted_text.lower()
     assert "jeden tysiąc czterdzieści 00/100 PLN" in extracted_text
     assert "godz." in extracted_text
     assert "mOrganizer finansów" not in extracted_text
+
+
+ORIGINAL_FA3_XML = """<?xml version="1.0" encoding="utf-8"?>
+<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/">
+  <Naglowek>
+    <KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza>
+    <WariantFormularza>3</WariantFormularza>
+    <DataWytworzeniaFa>2026-02-15T12:00:00Z</DataWytworzeniaFa>
+    <SystemInfo>Lista Obecnosci</SystemInfo>
+  </Naglowek>
+  <Podmiot1>
+    <DaneIdentyfikacyjne>
+      <NIP>1111111111</NIP>
+      <Nazwa>Wystawca Test</Nazwa>
+    </DaneIdentyfikacyjne>
+    <Adres>
+      <KodKraju>PL</KodKraju>
+      <AdresL1>ul. Testowa 1</AdresL1>
+      <AdresL2>00-001 Warszawa</AdresL2>
+    </Adres>
+  </Podmiot1>
+  <Podmiot2>
+    <DaneIdentyfikacyjne>
+      <NIP>2222222222</NIP>
+      <Nazwa>Nabywca Test</Nazwa>
+    </DaneIdentyfikacyjne>
+    <Adres>
+      <KodKraju>PL</KodKraju>
+      <AdresL1>ul. Kupiecka 2</AdresL1>
+      <AdresL2>00-002 Krakow</AdresL2>
+    </Adres>
+  </Podmiot2>
+  <Fa>
+    <KodWaluty>PLN</KodWaluty>
+    <P_1>2026-02-15</P_1>
+    <P_1M>Warszawa</P_1M>
+    <P_2>FV2026/02/150</P_2>
+    <P_15>100.00</P_15>
+    <Adnotacje>
+      <P_16>2</P_16>
+    </Adnotacje>
+    <RodzajFaktury>VAT</RodzajFaktury>
+    <Platnosc>
+      <FormaPlatnosci>6</FormaPlatnosci>
+    </Platnosc>
+  </Fa>
+</Faktura>
+"""
+
+
+def test_create_payment_method_correction_xml_uses_kor_and_zero_delta():
+    correction_xml = create_payment_method_correction_xml(
+        ORIGINAL_FA3_XML,
+        original_ksef_number="9999999999-20230908-8BEF280C8D35-4D",
+        corrected_payment_method="6",
+        reason="korekta formy płatności - przelew",
+        correction_date=datetime(2026, 10, 25, 12, 0, 0),
+    )
+
+    assert "<RodzajFaktury>KOR</RodzajFaktury>" in correction_xml
+    assert "<P_15>0</P_15>" in correction_xml
+    assert "<PrzyczynaKorekty>korekta formy płatności - przelew</PrzyczynaKorekty>" in correction_xml
+    assert "<NrFaKorygowanej>FV2026/02/150</NrFaKorygowanej>" in correction_xml
+    assert "<NrKSeFFaKorygowanej>9999999999-20230908-8BEF280C8D35-4D</NrKSeFFaKorygowanej>" in correction_xml
+    assert "<FormaPlatnosci>6</FormaPlatnosci>" in correction_xml
+
+
+def test_generate_correction_pdf_contains_reference_and_payment_labels():
+    original_xml = ORIGINAL_FA3_XML.replace(
+        "<FormaPlatnosci>6</FormaPlatnosci>",
+        "<FormaPlatnosci>1</FormaPlatnosci>",
+    )
+    correction_xml = create_payment_method_correction_xml(
+        original_xml,
+        original_ksef_number="9999999999-20230908-8BEF280C8D35-4D",
+        corrected_payment_method="6",
+        reason="korekta formy płatności - przelew",
+        correction_date=datetime(2026, 10, 25, 12, 0, 0),
+    )
+
+    pdf_buffer = generate_correction_pdf_from_xml(correction_xml, original_xml)
+    extracted_text = "\n".join((page.extract_text() or "") for page in PdfReader(pdf_buffer).pages)
+
+    assert "Faktura korygująca nr" in extracted_text
+    assert "FV2026/02/150" in extracted_text
+    assert "9999999999-20230908-8BEF280C8D35-4D" in extracted_text
+    assert "gotówka" in extracted_text.lower()
+    assert "przelew" in extracted_text.lower()

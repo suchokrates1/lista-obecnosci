@@ -5,6 +5,7 @@ import re
 from decimal import Decimal
 from io import BytesIO
 from typing import Optional
+import xml.etree.ElementTree as ET
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_RIGHT
@@ -20,6 +21,7 @@ from ksef_invoice import InvoiceData
 PDF_FONT_NAME = "InvoiceSans"
 PDF_FONT_BOLD_NAME = "InvoiceSans-Bold"
 LOGO_PATH = os.path.join(os.path.dirname(__file__), "static", "vestmedia-logo.png")
+FA3_NS = {"fa": "http://crd.gov.pl/wzor/2025/06/25/13775/"}
 
 
 def _register_pdf_fonts() -> tuple[str, str]:
@@ -130,6 +132,206 @@ def _build_logo(max_width_cm: float = 4.2, max_height_cm: float = 1.6) -> Option
     logo.drawHeight = target_height
     logo.hAlign = "LEFT"
     return logo
+
+
+def _parse_fa3_text(root: ET.Element, path: str) -> str:
+    return (root.findtext(path, namespaces=FA3_NS) or "").strip()
+
+
+def _payment_label(code: str) -> str:
+    mapping = {
+        "1": "gotówka",
+        "2": "karta płatnicza",
+        "6": "przelew",
+        "7": "płatność mobilna",
+    }
+    return mapping.get((code or "").strip(), (code or "").strip())
+
+
+def generate_correction_pdf_from_xml(
+    correction_xml: str,
+    original_invoice_xml: Optional[str] = None,
+    output: Optional[BytesIO] = None,
+) -> BytesIO:
+    if output is None:
+        output = BytesIO()
+
+    correction_root = ET.fromstring(correction_xml)
+    original_root = ET.fromstring(original_invoice_xml) if original_invoice_xml else None
+    regular_font, bold_font = _register_pdf_fonts()
+
+    doc = SimpleDocTemplate(
+        output,
+        pagesize=A4,
+        rightMargin=2 * cm,
+        leftMargin=2 * cm,
+        topMargin=2 * cm,
+        bottomMargin=2 * cm,
+    )
+    styles = getSampleStyleSheet()
+    normal_style = ParagraphStyle(
+        "CorrectionNormal",
+        parent=styles["Normal"],
+        fontSize=10,
+        leading=13,
+        fontName=regular_font,
+    )
+    small_style = ParagraphStyle(
+        "CorrectionSmall",
+        parent=normal_style,
+        fontSize=9,
+        leading=11,
+    )
+    bold_style = ParagraphStyle(
+        "CorrectionBold",
+        parent=normal_style,
+        fontName=bold_font,
+    )
+    title_style = ParagraphStyle(
+        "CorrectionTitle",
+        parent=styles["Heading1"],
+        fontSize=16,
+        leading=18,
+        alignment=TA_RIGHT,
+        fontName=bold_font,
+        spaceAfter=0,
+    )
+
+    correction_number = _parse_fa3_text(correction_root, "fa:Fa/fa:P_2")
+    correction_date = _parse_fa3_text(correction_root, "fa:Fa/fa:P_1")
+    original_number = _parse_fa3_text(correction_root, "fa:Fa/fa:DaneFaKorygowanej/fa:NrFaKorygowanej")
+    original_ksef = _parse_fa3_text(correction_root, "fa:Fa/fa:DaneFaKorygowanej/fa:NrKSeFFaKorygowanej")
+    reason = _parse_fa3_text(correction_root, "fa:Fa/fa:PrzyczynaKorekty")
+    corrected_payment = _payment_label(_parse_fa3_text(correction_root, "fa:Fa/fa:Platnosc/fa:FormaPlatnosci"))
+    previous_payment = ""
+    if original_root is not None:
+        previous_payment = _payment_label(_parse_fa3_text(original_root, "fa:Fa/fa:Platnosc/fa:FormaPlatnosci"))
+
+    seller_lines = [
+        _parse_fa3_text(correction_root, "fa:Podmiot1/fa:DaneIdentyfikacyjne/fa:Nazwa"),
+        _parse_fa3_text(correction_root, "fa:Podmiot1/fa:Adres/fa:AdresL1"),
+        _parse_fa3_text(correction_root, "fa:Podmiot1/fa:Adres/fa:AdresL2"),
+        f"NIP: {_parse_fa3_text(correction_root, 'fa:Podmiot1/fa:DaneIdentyfikacyjne/fa:NIP')}",
+    ]
+    buyer_lines = [
+        _parse_fa3_text(correction_root, "fa:Podmiot2/fa:DaneIdentyfikacyjne/fa:Nazwa"),
+        _parse_fa3_text(correction_root, "fa:Podmiot2/fa:AdresKoresp/fa:AdresL1")
+        or _parse_fa3_text(correction_root, "fa:Podmiot2/fa:Adres/fa:AdresL1"),
+        _parse_fa3_text(correction_root, "fa:Podmiot2/fa:AdresKoresp/fa:AdresL2")
+        or _parse_fa3_text(correction_root, "fa:Podmiot2/fa:Adres/fa:AdresL2"),
+        f"NIP: {_parse_fa3_text(correction_root, 'fa:Podmiot2/fa:DaneIdentyfikacyjne/fa:NIP')}",
+    ]
+
+    elements = []
+    logo = _build_logo()
+    meta_table = Table(
+        [[Paragraph("Data wystawienia:", bold_style), Paragraph(correction_date, normal_style)]],
+        colWidths=[3.8 * cm, 2.8 * cm],
+    )
+    meta_table.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ]
+        )
+    )
+    left_header_cell = meta_table
+    if logo is not None:
+        left_header_cell = Table([[logo], [Spacer(1, 0.18 * cm)], [meta_table]], colWidths=[4.4 * cm])
+        left_header_cell.setStyle(
+            TableStyle(
+                [
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ]
+            )
+        )
+
+    header_table = Table(
+        [[left_header_cell, Paragraph(f"Faktura korygująca nr {correction_number}", title_style)]],
+        colWidths=[7.1 * cm, 9.9 * cm],
+    )
+    header_table.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ]
+        )
+    )
+    elements.append(header_table)
+    elements.append(Spacer(1, 0.45 * cm))
+
+    parties_table = Table(
+        [
+            [Paragraph("Wystawca", bold_style), Paragraph("Nabywca", bold_style)],
+            [Paragraph("<br/>".join(seller_lines), small_style), Paragraph("<br/>".join(buyer_lines), small_style)],
+        ],
+        colWidths=[8.5 * cm, 8.5 * cm],
+    )
+    parties_table.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ]
+        )
+    )
+    elements.append(parties_table)
+    elements.append(Spacer(1, 0.35 * cm))
+
+    summary_rows = [
+        [Paragraph("Korygowana faktura", bold_style), Paragraph(original_number, normal_style)],
+        [Paragraph("Numer KSeF faktury korygowanej", bold_style), Paragraph(original_ksef, normal_style)],
+        [Paragraph("Przyczyna korekty", bold_style), Paragraph(reason, normal_style)],
+    ]
+    if previous_payment:
+        summary_rows.append(
+            [Paragraph("Forma płatności przed korektą", bold_style), Paragraph(previous_payment, normal_style)]
+        )
+    summary_rows.append(
+        [Paragraph("Forma płatności po korekcie", bold_style), Paragraph(corrected_payment, normal_style)]
+    )
+    summary_rows.append([Paragraph("Zmiana kwoty", bold_style), Paragraph("brak", normal_style)])
+
+    summary_table = Table(summary_rows, colWidths=[6.0 * cm, 11.0 * cm])
+    summary_table.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LINEABOVE", (0, 0), (-1, 0), 0.5, colors.HexColor("#999999")),
+            ]
+        )
+    )
+    elements.append(summary_table)
+
+    note = Paragraph(
+        "Korekta formalna dotyczy wyłącznie sposobu płatności i nie zmienia kwoty należności.",
+        small_style,
+    )
+    elements.append(Spacer(1, 0.2 * cm))
+    elements.append(note)
+
+    doc.build(elements)
+    output.seek(0)
+    return output
 
 
 def generate_invoice_pdf(invoice: InvoiceData, output: Optional[BytesIO] = None) -> BytesIO:
