@@ -4,8 +4,11 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE 1
 ENV PYTHONUNBUFFERED 1
 
+ENV TZ=Europe/Warsaw
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends fonts-dejavu-core \
+	&& DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends fonts-dejavu-core tzdata \
+	&& ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
+	&& echo $TZ > /etc/timezone \
 	&& rm -rf /var/lib/apt/lists/*
 
 # Ustaw katalog roboczy

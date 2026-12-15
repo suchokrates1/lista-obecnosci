@@ -14,6 +14,7 @@ from utils import (
     month_name,
 )
 from doc_generator import generuj_raport_miesieczny
+from ksef_invoice import warsaw_today
 from io import BytesIO
 import smtplib
 import click
@@ -144,6 +145,7 @@ def create_app():
 
         reports_dir = os.path.join("reports")
         os.makedirs(reports_dir, exist_ok=True)
+        generation_day = warsaw_today()
 
         with app.app_context():
             trainers = (
@@ -160,7 +162,7 @@ def create_app():
             for trainer in trainers:
                 sessions = Zajecia.query.filter_by(prowadzacy_id=trainer.id).all()
                 doc = generuj_raport_miesieczny(
-                    trainer, sessions, "rejestr.docx", "static", month, year
+                    trainer, sessions, "rejestr.docx", "static", month, year, generation_day
                 )
 
                 filename = f"raport_{trainer.id}_{month}_{year}.docx"
@@ -180,7 +182,8 @@ def create_app():
                         month=month,
                         year=year,
                         prowadzacy_id=trainer.id,
-                        trainer_name=f"{trainer.imie} {trainer.nazwisko}"
+                        trainer_name=f"{trainer.imie} {trainer.nazwisko}",
+                        issue_date=generation_day,
                     )
 
                     if invoice_success:
@@ -192,10 +195,10 @@ def create_app():
                     try:
                         email_do_koordynatora(
                             buf,
-                            f"{month}_{year}",
+                            generation_day.isoformat(),
                             typ="raport",
                             trainer=trainer,
-                            invoice_pdf_buf=invoice_pdf_buffer
+                            invoice_pdf_buf=invoice_pdf_buffer,
                         )
                         click.echo(f"Sent {filename}")
                         if invoice_pdf_buffer:
@@ -204,6 +207,43 @@ def create_app():
                     except smtplib.SMTPException:
                         logger.exception("Failed to send report e-mail")
                         click.echo(f"Failed to send e-mail for {filename}", err=True)
+
+    @app.cli.command("issue-invoice")
+    @click.option("--month", required=True, type=int, help="Month number (1-12)")
+    @click.option("--year", required=True, type=int, help="Full year")
+    @click.option("--trainer-id", required=True, type=int, help="Trainer ID")
+    @click.option(
+        "--issue-date",
+        required=True,
+        type=click.DateTime(formats=["%Y-%m-%d"]),
+        help="Issue and sale date YYYY-MM-DD (Europe/Warsaw). Must not be in the future.",
+    )
+    def issue_invoice_command(month: int, year: int, trainer_id: int, issue_date) -> None:
+        """Create and, when KSeF is enabled, send one invoice with an explicit date.
+
+        Does not send the monthly report. Use this to backdate a single invoice
+        after a rejected send. The XML creation time stays the moment of the call.
+        """
+        if not 1 <= month <= 12 or year < 2000:
+            raise click.BadParameter("Invalid month or year")
+
+        with app.app_context():
+            trainer = db.session.get(Prowadzacy, trainer_id)
+            if trainer is None:
+                raise click.BadParameter(f"Trainer {trainer_id} not found")
+
+            from invoice_helper import generate_and_send_invoice
+
+            success, result, error, _pdf = generate_and_send_invoice(
+                prowadzacy_id=trainer.id,
+                month=month,
+                year=year,
+                trainer_name=f"{trainer.imie} {trainer.nazwisko}",
+                issue_date=issue_date.date(),
+            )
+            if not success:
+                raise click.ClickException(error or "Nie udało się wystawić faktury")
+            click.echo(result or "Faktura wystawiona")
 
     @app.cli.command("send-demo-invoice")
     @click.option("--month", required=True, type=int, help="Month number (1-12)")
@@ -215,6 +255,7 @@ def create_app():
         if not 1 <= month <= 12 or year < 2000:
             raise click.BadParameter("Invalid month or year")
 
+        generation_day = warsaw_today()
         with app.app_context():
             trainer = db.session.get(Prowadzacy, trainer_id)
             if trainer is None:
@@ -228,6 +269,7 @@ def create_app():
                 "static",
                 month,
                 year,
+                generation_day,
             )
 
             report_buffer = BytesIO()
@@ -241,6 +283,7 @@ def create_app():
                 year=year,
                 prowadzacy_id=trainer.id,
                 trainer_name=f"{trainer.imie} {trainer.nazwisko}",
+                issue_date=generation_day,
             )
 
             if not invoice_success:
@@ -252,7 +295,7 @@ def create_app():
                 try:
                     email_do_koordynatora(
                         report_buffer,
-                        f"{month}_{year}",
+                        generation_day.isoformat(),
                         typ="raport",
                         trainer=trainer,
                         invoice_pdf_buf=invoice_pdf_buffer,

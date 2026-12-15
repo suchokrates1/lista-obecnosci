@@ -5,6 +5,7 @@ from io import BytesIO
 from model import db, Uczestnik, Zajecia
 from doc_generator import generuj_liste_obecnosci, generuj_raport_miesieczny
 from datetime import datetime
+from ksef_invoice import warsaw_today
 from . import routes_bp
 import os
 import smtplib
@@ -343,10 +344,11 @@ def panel_raport():
         flash("Niepoprawny miesiąc lub rok", "danger")
         return redirect(url_for("routes.panel"))
     wyslij = request.args.get("wyslij") == "1"
+    generation_day = warsaw_today()
 
     wszystkie = Zajecia.query.filter_by(prowadzacy_id=prow.id).all()
     doc = generuj_raport_miesieczny(
-        prow, wszystkie, "rejestr.docx", "static", miesiac, rok
+        prow, wszystkie, "rejestr.docx", "static", miesiac, rok, generation_day
     )
 
     buf = BytesIO()
@@ -361,7 +363,8 @@ def panel_raport():
             month=miesiac,
             year=rok,
             prowadzacy_id=prow.id,
-            trainer_name=f"{prow.imie} {prow.nazwisko}"
+            trainer_name=f"{prow.imie} {prow.nazwisko}",
+            issue_date=generation_day,
         )
         
         if invoice_success:
@@ -372,11 +375,11 @@ def panel_raport():
         # Wysyłanie emaila z raportem i fakturą
         try:
             email_do_koordynatora(
-                buf, 
-                f"{miesiac}_{rok}", 
-                typ="raport", 
+                buf,
+                generation_day.isoformat(),
+                typ="raport",
                 trainer=prow,
-                invoice_pdf_buf=invoice_pdf_buffer
+                invoice_pdf_buf=invoice_pdf_buffer,
             )
             flash("Raport został wysłany e-mailem", "success")
             if invoice_pdf_buffer:

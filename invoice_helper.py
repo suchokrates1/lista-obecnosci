@@ -1,6 +1,7 @@
 """Helper functions for invoice generation and sending."""
 import logging
-from typing import Optional, Tuple
+from datetime import date, datetime
+from typing import Optional, Tuple, Union
 from io import BytesIO
 from model import Zajecia
 from ksef_invoice import (
@@ -61,7 +62,8 @@ def generate_and_send_invoice(
     month: int,
     year: int,
     trainer_name: Optional[str] = None,
-    save_to_disk: bool = True
+    save_to_disk: bool = True,
+    issue_date: Optional[Union[date, datetime]] = None,
 ) -> Tuple[bool, Optional[str], Optional[str], Optional[BytesIO]]:
     """
     Generuje fakturę za dany miesiąc i wysyła do KSeF (jeśli włączony).
@@ -72,6 +74,8 @@ def generate_and_send_invoice(
         year: Rok
         trainer_name: Imię i nazwisko prowadzącego (opcjonalne)
         save_to_disk: Czy zapisać XML faktury na dysk
+        issue_date: Opcjonalna data wystawienia (YYYY-MM-DD). Pusta oznacza
+            bieżący dzień w Europe/Warsaw. Data z przyszłości jest odrzucana.
     
     Returns:
         Tuple[bool, Optional[str], Optional[str], Optional[BytesIO]]:
@@ -89,7 +93,8 @@ def generate_and_send_invoice(
             hours=hours,
             month=month,
             year=year,
-            trainer_name=trainer_name
+            trainer_name=trainer_name,
+            issue_date=issue_date,
         )
         
         # Generuj XML
@@ -143,7 +148,8 @@ def generate_invoice_for_report(
     month: int,
     year: int,
     prowadzacy_id: int,
-    trainer_name: Optional[str] = None
+    trainer_name: Optional[str] = None,
+    issue_date: Optional[Union[date, datetime]] = None,
 ) -> Tuple[bool, str, Optional[BytesIO]]:
     """
     Generuje fakturę przy wysyłaniu raportu miesięcznego.
@@ -154,6 +160,7 @@ def generate_invoice_for_report(
         year: Rok
         prowadzacy_id: ID prowadzącego
         trainer_name: Imię i nazwisko prowadzącego
+        issue_date: Opcjonalna data wystawienia. Pusta oznacza dzień wywołania.
     
     Returns:
         Tuple[bool, str, Optional[BytesIO]]: (sukces, komunikat, PDF buffer)
@@ -163,7 +170,8 @@ def generate_invoice_for_report(
         month=month,
         year=year,
         trainer_name=trainer_name,
-        save_to_disk=True
+        save_to_disk=True,
+        issue_date=issue_date,
     )
     
     if success:
