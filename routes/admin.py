@@ -10,7 +10,33 @@ from flask import (
 )
 from flask_login import current_user
 from utils.auth import role_required
-from model import db, Prowadzacy, Zajecia, Uczestnik, Uzytkownik, Setting, ArchivedProject
+from model import (
+    db,
+    Prowadzacy,
+    Zajecia,
+    Uczestnik,
+    Uzytkownik,
+    Setting,
+    ArchivedProject,
+    ArchivedDocument,
+)
+from archive_service import (
+    ArchiveError,
+    archive_current_edition,
+    archived_file_path,
+    current_course_name,
+    detail_context,
+    edition_start,
+    export_tables,
+    incomplete_archive_named,
+    render_csv,
+    render_xlsx,
+    reset_current_edition,
+    reset_phrase_matches,
+    reset_preview,
+    trainer_choices,
+    upgrade_shareoko_iv,
+)
 from utils import (
     email_do_koordynatora,
     send_plain_email,
@@ -756,9 +782,159 @@ def admin_statystyki(trainer_id):
 @routes_bp.route("/admin/archiwum")
 @role_required("admin")
 def admin_archiwum():
-    """Show archived projects with participants and their stats."""
+    """List archived editions and the separate live-data reset."""
     projects = ArchivedProject.query.order_by(ArchivedProject.archived_at.desc()).all()
-    return render_template("admin_archiwum.html", projects=projects)
+    return render_template(
+        "admin_archiwum.html",
+        projects=projects,
+        reset_info=reset_preview(),
+    )
+
+
+@routes_bp.route("/admin/archiwum/nowy", methods=["GET", "POST"])
+@role_required("admin")
+def admin_archive_new():
+    """Archive the current edition. This never deletes live rows."""
+    if request.method == "POST":
+        if request.form.get("confirm_archive") != "1":
+            flash("Zaznacz potwierdzenie. Archiwizacja niczego nie usuwa.", "danger")
+            return redirect(url_for("routes.admin_archive_new"))
+        selected = {int(value) for value in request.form.getlist("include_trainer") if value.isdigit()}
+        excluded = {
+            trainer.id
+            for trainer in Prowadzacy.query.all()
+            if trainer.id not in selected
+        }
+        try:
+            result = archive_current_edition(
+                name=(request.form.get("name") or "").strip() or None,
+                exclude_trainer_ids=excluded,
+                include_test_trainers=True,
+                exclude_test_participants=request.form.get("exclude_test_participants") == "1",
+            )
+        except ArchiveError as exc:
+            flash(str(exc), "danger")
+            return redirect(url_for("routes.admin_archive_new"))
+        flash(
+            f"Zarchiwizowano {result.name}: {result.sessions_added} zajęć, "
+            f"{result.participants_added} uczestników, {result.documents_added} plików. "
+            "Dane na żywo zostały na miejscu.",
+            "success",
+        )
+        return redirect(url_for("routes.admin_archiwum_detail", project_id=result.project_id))
+
+    course_name = current_course_name()
+    return render_template(
+        "admin_archiwum_nowy.html",
+        trainers=trainer_choices(),
+        course_name=course_name,
+        start=edition_start(),
+        incomplete=incomplete_archive_named(course_name),
+    )
+
+
+@routes_bp.route("/admin/archiwum/reset", methods=["POST"])
+@role_required("admin")
+def admin_archive_reset():
+    """Clear the live edition only after a separate, explicit confirmation."""
+    if request.form.get("confirm_reset") != "1" or not reset_phrase_matches(
+        request.form.get("confirm_phrase", "")
+    ):
+        flash(
+            "Reset anulowany. Wpisz dokładną nazwę bieżącej edycji i zaznacz potwierdzenie. "
+            "Archiwizacja sama z siebie niczego nie kasuje.",
+            "danger",
+        )
+        return redirect(url_for("routes.admin_archiwum"))
+    result = reset_current_edition()
+    flash(
+        f"Usunięto {result.sessions_deleted} zajęć, {result.participants_deleted} uczestników "
+        f"i {result.attendance_deleted} wpisów obecności. Prowadzący i archiwum zostały.",
+        "success",
+    )
+    return redirect(url_for("routes.admin_archiwum"))
+
+
+@routes_bp.route("/admin/archiwum/<int:project_id>")
+@role_required("admin")
+def admin_archiwum_detail(project_id):
+    project = db.session.get(ArchivedProject, project_id)
+    if project is None:
+        abort(404)
+    return render_template("admin_archiwum_szczegoly.html", **detail_context(project))
+
+
+@routes_bp.route("/admin/archiwum/<int:project_id>/uzupelnij", methods=["POST"])
+@role_required("admin")
+def admin_archiwum_upgrade(project_id):
+    """Fill a stats-only ShareOKO IV row from the live edition. Idempotent."""
+    if request.form.get("confirm_upgrade") != "1":
+        flash("Zaznacz potwierdzenie uzupełnienia archiwum.", "danger")
+        return redirect(url_for("routes.admin_archiwum_detail", project_id=project_id))
+    try:
+        result = upgrade_shareoko_iv(project_id=project_id)
+    except ArchiveError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("routes.admin_archiwum_detail", project_id=project_id))
+    flash(
+        f"Uzupełniono {result.name}: +{result.sessions_added} zajęć, "
+        f"+{result.participants_added} uczestników, +{result.attendance_added} obecności, "
+        f"+{result.documents_added} plików. Nic nie zostało usunięte.",
+        "success",
+    )
+    return redirect(url_for("routes.admin_archiwum_detail", project_id=project_id))
+
+
+@routes_bp.route("/admin/archiwum/<int:project_id>/plik/<int:document_id>")
+@role_required("admin")
+def admin_archiwum_file(project_id, document_id):
+    document = db.session.get(ArchivedDocument, document_id)
+    if document is None or document.project_id != project_id:
+        abort(404)
+    path = archived_file_path(document)
+    if path is None or not path.is_file():
+        abort(404)
+    return send_file(path, as_attachment=True, download_name=path.name)
+
+
+@routes_bp.route("/admin/archiwum/<int:project_id>/eksport.csv")
+@role_required("admin")
+def admin_archiwum_csv(project_id):
+    project = db.session.get(ArchivedProject, project_id)
+    if project is None:
+        abort(404)
+    tables = export_tables(project)
+    kind = request.args.get("tabela", "uczestnicy")
+    if kind not in tables:
+        abort(404)
+    return send_file(
+        BytesIO(render_csv(tables[kind])),
+        mimetype="text/csv",
+        as_attachment=True,
+        download_name=f"{project.name}_{kind}.csv",
+    )
+
+
+@routes_bp.route("/admin/archiwum/<int:project_id>/eksport.xlsx")
+@role_required("admin")
+def admin_archiwum_xlsx(project_id):
+    project = db.session.get(ArchivedProject, project_id)
+    if project is None:
+        abort(404)
+    tables = export_tables(project)
+    payload = render_xlsx(
+        [
+            ("Uczestnicy", tables["uczestnicy"]),
+            ("Zajecia", tables["zajecia"]),
+            ("Obecnosci", tables["obecnosci"]),
+        ]
+    )
+    return send_file(
+        BytesIO(payload),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"{project.name}.xlsx",
+    )
 
 
 @routes_bp.route("/admin/trainer/<int:id>/update_inline", methods=["POST"])

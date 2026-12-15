@@ -309,6 +309,104 @@ def create_app():
             else:
                 click.echo("Email sent to configured coordinator address")
 
+    @app.cli.command("archive-edition")
+    @click.option("--name", default=None, help="Archive name. Defaults to the current course name.")
+    @click.option(
+        "--include-test-accounts",
+        is_flag=True,
+        help="Keep unapproved trainers and participants with random-letter names.",
+    )
+    @click.option(
+        "--exclude-trainer",
+        "exclude_trainers",
+        multiple=True,
+        type=int,
+        help="Trainer id to leave out of the snapshot.",
+    )
+    def archive_edition_command(name, include_test_accounts, exclude_trainers):
+        """Snapshot the current edition. Does not delete live data."""
+        from archive_service import ArchiveError, archive_current_edition
+
+        try:
+            result = archive_current_edition(
+                name=name,
+                exclude_trainer_ids=set(exclude_trainers),
+                include_test_trainers=include_test_accounts,
+                exclude_test_participants=not include_test_accounts,
+            )
+        except ArchiveError as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(
+            f"Archived {result.name} as id {result.project_id}: "
+            f"{result.sessions_added} sessions, {result.participants_added} participants, "
+            f"{result.attendance_added} attendance rows, {result.documents_added} documents. "
+            "Live data was not deleted."
+        )
+
+    @app.cli.command("upgrade-shareoko-iv")
+    @click.option("--project-id", default=2, show_default=True, type=int)
+    @click.option(
+        "--start-date",
+        default=None,
+        help="Edition start (YYYY-MM-DD). Default: stored date, setting, or 2026-04-18.",
+    )
+    @click.option(
+        "--include-test-accounts",
+        is_flag=True,
+        help="Also copy unapproved random-letter trainers and participants.",
+    )
+    @click.option(
+        "--exclude-trainer",
+        "exclude_trainers",
+        multiple=True,
+        type=int,
+        help="Trainer id to leave out.",
+    )
+    def upgrade_shareoko_iv_command(project_id, start_date, include_test_accounts, exclude_trainers):
+        """Fill the ShareOKO IV stats archive from live data. Idempotent."""
+        from archive_service import ArchiveError, parse_cli_date, upgrade_shareoko_iv
+
+        try:
+            result = upgrade_shareoko_iv(
+                project_id=project_id,
+                start=parse_cli_date(start_date),
+                include_test_trainers=include_test_accounts,
+                exclude_test_participants=not include_test_accounts,
+                exclude_trainer_ids=set(exclude_trainers),
+            )
+        except ArchiveError as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(
+            f"Upgraded {result.name} id {result.project_id}: "
+            f"+{result.sessions_added} sessions, +{result.participants_added} participants, "
+            f"+{result.attendance_added} attendance, +{result.documents_added} documents. "
+            "Existing summary stats were kept. Live data was not deleted."
+        )
+
+    @app.cli.command("reset-edition")
+    @click.option(
+        "--yes",
+        is_flag=True,
+        help="Required. Deletes live attendance, edition sessions and participants.",
+    )
+    def reset_edition_command(yes):
+        """Clear the live edition. Never runs as part of archiving."""
+        if not yes:
+            raise click.ClickException(
+                "Refusing to reset the live edition. This deletes attendance, "
+                "sessions from project_start_date onward, and participants. "
+                "Archive rows are kept. Re-run with --yes."
+            )
+        from archive_service import reset_current_edition
+
+        result = reset_current_edition()
+        click.echo(
+            f"Removed {result.sessions_deleted} sessions, "
+            f"{result.participants_deleted} participants, "
+            f"{result.attendance_deleted} attendance rows. "
+            "Trainers, users and the archive were not touched."
+        )
+
     @app.errorhandler(403)
     def forbidden(_):
         return render_template("403.html"), 403

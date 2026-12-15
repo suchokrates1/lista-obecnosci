@@ -230,6 +230,62 @@ the normal view.  When not editing, each participant row shows a progress bar
 with their attendance percentage and a counter of attended versus total
 sessions.
 
+## Archiving an edition
+
+An edition is the current project: `course_name`, `project_total_hours` and `project_start_date` (for example ShareOKO IV). Archiving copies that edition into its own tables and does not delete live attendance, sessions or participants.
+
+The copy stores:
+
+- project name, start and end dates, hour limit, hourly rate, hours used, and non-secret settings
+- every session in the edition (date, hours, trainer, whether the list was sent)
+- every attendance link
+- every participant, including the existing present/total/percent summary
+- copies of monthly reports (`reports/raport_<trainer>_<month>_<year>.docx`) and invoices (`invoices/YYYY/MM/*.xml` and `*.pdf`) whose month falls inside the edition
+
+Reports and invoices are copied under `instance/archive_files/<project id>/`. On production that directory is inside the `obecnosc-instance` volume, so the copies survive a new container. The originals stay in `reports/` and `invoices/`. Those filenames are reused by the next edition, which is why the archive keeps its own files.
+
+Relational tables (`archived_session`, `archived_attendance`, `archived_document`, plus the existing project and participant rows) are used so the admin page can show a participant × session grid and serve individual downloads. A stats-only row such as ShareOKO III stays readable: open it and the page shows the summary table and says that sessions were not stored.
+
+Unapproved users whose names are random letter strings (single letters, keyboard walks such as `asdf`, placeholders such as `test`) are left out, together with random-letter participants that belong to an unapproved account. Approved trainers and trainers without a user account are kept, including the real ShareOKO names. On the archive form those test trainers start unchecked, and the participant filter is a checkbox. From the shell, pass `--include-test-accounts` to keep them or repeat `--exclude-trainer <id>` to drop someone else.
+
+In the admin panel use **Archiwizuj edycję**. The form asks for confirmation. Submitting it only copies data.
+
+Clearing the live edition is a separate button at the bottom of **Archiwum**, and a separate command. It asks for the project name. It deletes participants, their attendance, and sessions on or after `project_start_date`. Older sessions, trainers, users and the archive stay.
+
+### archive-edition
+
+```bash
+flask archive-edition
+flask archive-edition --name "ShareOKO IV" --exclude-trainer 12
+flask archive-edition --include-test-accounts
+```
+
+### upgrade-shareoko-iv
+
+ShareOKO IV was first archived as summary stats only (`ArchivedProject` id 2) while the live sessions remained. This command attaches the full snapshot to that row. It reads sessions from `project_start_date`, then from a start date already stored on the archive, and otherwise from 2026-04-18. It matches existing participant rows by name and trainer, keeps their summary numbers, and skips rows it already copied. Run it again and it adds nothing new.
+
+```bash
+flask upgrade-shareoko-iv
+flask upgrade-shareoko-iv --project-id 2 --start-date 2026-04-18
+```
+
+On the production host, after this change is deployed:
+
+```bash
+cd /home/suchokrates1/obecnosc
+docker compose -f docker-compose.prod.yml run --rm web flask upgrade-shareoko-iv --start-date 2026-04-18
+```
+
+Do this before changing `course_name` or `project_start_date` for the next edition. The command refuses to touch an archive that is not named ShareOKO IV, so ShareOKO III stays stats-only.
+
+### reset-edition
+
+```bash
+flask reset-edition --yes
+```
+
+Without `--yes` the command stops and deletes nothing.
+
 ## Command-line usage
 
 ### purge-tokens

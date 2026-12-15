@@ -1,0 +1,87 @@
+{% extends 'base.html' %}
+{% block title %}Archiwizuj edycję{% endblock %}
+{% block content %}
+  <h2 class="mb-3">Archiwizacja bieżącej edycji</h2>
+  <p>
+    Zapisze kopię metadanych, zajęć, obecności, uczestników, statystyk oraz plików raportów i faktur.
+    <strong>Nic nie zostanie usunięte.</strong>
+    {% if start %}Kopiowane są zajęcia od {{ start.strftime('%Y-%m-%d') }}.{% else %}Brak daty rozpoczęcia, więc skopiowane zostaną wszystkie zajęcia.{% endif %}
+  </p>
+
+  {% with messages = get_flashed_messages(with_categories=True) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  {% if incomplete %}
+  <div class="alert alert-warning" role="alert">
+    Istnieje już archiwum „{{ incomplete.name }}” (id {{ incomplete.id }}) zapisane tylko jako statystyki.
+    Dla ShareOKO IV na produkcji uzupełnij ten wpis przyciskiem na jego stronie albo poleceniem
+    <code>flask upgrade-shareoko-iv</code>, zamiast tworzyć drugą kopię.
+  </div>
+  {% endif %}
+
+  <form method="post" onsubmit="return confirm('Archiwizacja zapisze kopię bieżącej edycji. Dane na żywo pozostaną bez zmian. Kontynuować?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="mb-3">
+      <label class="form-label" for="archive-name">Nazwa w archiwum</label>
+      <input class="form-control" id="archive-name" name="name" value="{{ course_name }}" required>
+    </div>
+
+    <h3 class="h5">Prowadzący</h3>
+    <p class="text-muted">Odznaczone osoby nie trafią do kopii. Konta testowe (niezatwierdzone, z losową nazwą) są odznaczone.</p>
+    {% if trainers %}
+    <div class="table-responsive mb-3">
+      <table class="table table-sm table-bordered align-middle">
+        <thead class="table-secondary">
+          <tr>
+            <th>Kopiuj</th>
+            <th>Prowadzący</th>
+            <th>Zajęcia edycji</th>
+            <th>Uczestnicy</th>
+            <th>Konto</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in trainers %}
+          <tr>
+            <td>
+              <input class="form-check-input" type="checkbox" name="include_trainer" value="{{ row.id }}" {% if not row.suspicious %}checked{% endif %} aria-label="Kopiuj {{ row.name }}">
+            </td>
+            <td>
+              {{ row.name }}
+              {% if row.suspicious %}<span class="badge text-bg-warning">konto testowe</span>{% endif %}
+            </td>
+            <td>{{ row.sessions }}</td>
+            <td>{{ row.participants }}</td>
+            <td>
+              {% if not row.has_user %}brak konta
+              {% elif row.approved %}zatwierdzone
+              {% else %}niezatwierdzone{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p>Brak prowadzących. Zapisana zostanie sama konfiguracja edycji.</p>
+    {% endif %}
+
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" value="1" id="exclude_test_participants" name="exclude_test_participants" checked>
+      <label class="form-check-label" for="exclude_test_participants">
+        Pomiń uczestników o losowych nazwach należących do niezatwierdzonych kont.
+      </label>
+    </div>
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" value="1" id="confirm_archive" name="confirm_archive" required>
+      <label class="form-check-label" for="confirm_archive">Potwierdzam archiwizację. Rozumiem, że dane na żywo zostaną bez zmian.</label>
+    </div>
+    <button type="submit" class="btn btn-primary">Archiwizuj</button>
+    <a href="{{ url_for('routes.admin_archiwum') }}" class="btn btn-secondary">Anuluj</a>
+  </form>
+{% endblock %}

@@ -40,7 +40,7 @@ jobs:
         run: pytest -q --tb=line
 
       - name: Run flake8
-        run: flake8 app.py model.py routes tests init_db.py utils
+        run: flake8 app.py model.py routes tests init_db.py utils archive_service.py
 
   build-and-push:
     runs-on: ubuntu-latest
