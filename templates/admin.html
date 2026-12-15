@@ -48,6 +48,7 @@
     <h2 class="mb-0">Lista prowadzących</h2>
     <div>
       <a href="{{ url_for('routes.admin_archiwum') }}" class="btn btn-outline-secondary me-2"><i class="bi bi-archive"></i> Archiwum</a>
+      <a href="{{ url_for('routes.admin_archive_new') }}" class="btn btn-outline-primary me-2"><i class="bi bi-archive-fill"></i> Archiwizuj edycję</a>
       {% if edit_mode %}
         <a href="{{ url_for('routes.admin_dashboard') }}" class="btn btn-secondary">Zakończ edycję</a>
       {% else %}

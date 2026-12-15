@@ -1,0 +1,209 @@
+{% extends 'base.html' %}
+{% block title %}{{ project.name }}{% endblock %}
+{% block content %}
+  <div class="d-flex justify-content-between align-items-start mb-3">
+    <div>
+      <h2 class="mb-1">{{ project.name }}</h2>
+      <p class="text-muted mb-0">
+        Archiwizacja: {{ project.archived_at.strftime('%Y-%m-%d') if project.archived_at else '—' }}
+        {% if project.start_date %} · od {{ project.start_date.isoformat() }}{% endif %}
+        {% if project.end_date %} do {{ project.end_date.isoformat() }}{% endif %}
+        {% if project.total_hours is not none %} · limit {{ '%.0f'|format(project.total_hours) }} h{% endif %}
+        {% if project.used_hours is not none %} · zapisane {{ '%.1f'|format(project.used_hours) }} h{% endif %}
+      </p>
+    </div>
+    <div class="text-nowrap">
+      {% if project.snapshot_complete %}
+        <span class="badge text-bg-success">Pełna kopia</span>
+      {% else %}
+        <span class="badge text-bg-secondary">Tylko statystyki</span>
+      {% endif %}
+    </div>
+  </div>
+
+  {% with messages = get_flashed_messages(with_categories=True) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  {% if show_upgrade %}
+  <div class="card mb-4">
+    <div class="card-body">
+      <h3 class="h5">Uzupełnij pełną kopię</h3>
+      <p class="mb-2">
+        Ten wpis ma zbiorcze statystyki. Można dociągnąć zajęcia, obecności, uczestników i pliki
+        z danych na żywo od {{ upgrade_start.strftime('%Y-%m-%d') }}.
+        Istniejące statystyki uczestników zostaną. Powtórzenie nie dubluje wierszy.
+        Samo uzupełnienie nic nie usuwa. Zaznaczenie czyszczenia robi to dopiero po udanej kopii:
+        {{ reset_info.sessions }} zajęć i {{ reset_info.participants }} uczestników.
+      </p>
+      <form method="post" action="{{ url_for('routes.admin_archiwum_upgrade', project_id=project.id) }}" onsubmit="return confirm(this.then_reset.checked ? 'Uzupełnić archiwum, a potem usunąć {{ reset_info.sessions }} zajęć i {{ reset_info.participants }} uczestników?' : 'Uzupełnić archiwum? Dane na żywo zostaną.');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" value="1" id="confirm_upgrade" name="confirm_upgrade" required>
+          <label class="form-check-label" for="confirm_upgrade">Potwierdzam uzupełnienie archiwum ShareOKO IV.</label>
+        </div>
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" value="1" id="then_reset" name="then_reset">
+          <label class="form-check-label" for="then_reset">Po uzupełnieniu wyczyść bieżącą edycję i przygotuj następną.</label>
+        </div>
+        <div class="row mb-3">
+          <div class="col-md-4">
+            <label class="form-label" for="upgrade-new-name">Nazwa nowej edycji</label>
+            <input class="form-control" id="upgrade-new-name" name="new_name">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" for="upgrade-new-start">Data rozpoczęcia</label>
+            <input class="form-control" id="upgrade-new-start" name="new_start_date" type="date">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" for="upgrade-new-hours">Limit godzin</label>
+            <input class="form-control" id="upgrade-new-hours" name="new_total_hours" placeholder="{{ total_hours }}">
+          </div>
+        </div>
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" value="1" id="confirm_clear" name="confirm_clear">
+          <label class="form-check-label" for="confirm_clear">Potwierdzam usunięcie danych na żywo. Wymagane tylko razem z czyszczeniem.</label>
+        </div>
+        <button type="submit" class="btn btn-primary">Uzupełnij snapshot</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="mb-4">
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('routes.admin_archiwum_csv', project_id=project.id, tabela='uczestnicy') }}">CSV uczestnicy</a>
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('routes.admin_archiwum_csv', project_id=project.id, tabela='zajecia') }}">CSV zajęcia</a>
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('routes.admin_archiwum_csv', project_id=project.id, tabela='obecnosci') }}">CSV obecności</a>
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('routes.admin_archiwum_xlsx', project_id=project.id) }}">XLSX</a>
+  </div>
+
+  <h3 class="h5">Uczestnicy</h3>
+  {% if sessions %}
+  <p class="text-muted">Tabela trzyma statystyki z momentu archiwizacji. Siatka niżej jest kopią obecności na zajęciach.</p>
+  {% endif %}
+  {% if not participants %}
+    <p class="text-muted">Brak uczestników w tym archiwum.</p>
+  {% else %}
+  <div class="table-responsive mb-4">
+    <table class="table table-striped table-bordered table-sm">
+      <caption class="visually-hidden">Statystyki uczestników {{ project.name }}</caption>
+      <thead class="table-secondary">
+        <tr>
+          <th>Uczestnik</th>
+          <th>Prowadzący</th>
+          <th>Obecności</th>
+          <th>Frekwencja</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for person in participants %}
+        <tr>
+          <td>{{ person.participant_name }}</td>
+          <td>{{ person.trainer_name }}</td>
+          <td>{{ person.sessions_present }}/{{ person.total_sessions }}</td>
+          <td>{{ '%.0f'|format(person.percent or 0) }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if not has_details %}
+    <div class="alert alert-secondary" role="status">
+      To archiwum ma tylko zbiorcze statystyki. Nie zapisano zajęć ani list obecności.
+    </div>
+  {% endif %}
+
+  {% if sessions %}
+  <h3 class="h5">Obecności</h3>
+  <div class="table-responsive mb-4">
+    <table class="table table-bordered table-sm text-center align-middle">
+      <caption class="visually-hidden">Obecność uczestników na zajęciach</caption>
+      <thead class="table-secondary">
+        <tr>
+          <th class="text-start">Uczestnik</th>
+          {% for session in sessions %}
+          <th title="{{ session.trainer_name }}">
+            {{ session.session_date.strftime('%d.%m.%Y') }}
+            <br><small>{{ '%.1f'|format(session.duration_hours or 0) }}h</small>
+          </th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for person in participants %}
+        <tr>
+          <td class="text-start text-nowrap">{{ person.participant_name }}</td>
+          {% for session in sessions %}
+          <td>{% if session.id in marks.get(person.id, []) %}✓{% endif %}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h3 class="h5">Zajęcia</h3>
+  <div class="table-responsive mb-4">
+    <table class="table table-striped table-bordered table-sm">
+      <thead class="table-secondary">
+        <tr>
+          <th>Data</th>
+          <th>Godziny</th>
+          <th>Prowadzący</th>
+          <th>Wysłano</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for session in sessions %}
+        <tr>
+          <td>{{ session.session_date.strftime('%Y-%m-%d') }}</td>
+          <td>{{ '%.1f'|format(session.duration_hours or 0) }}</td>
+          <td>{{ session.trainer_name }}</td>
+          <td>{{ 'tak' if session.report_sent else 'nie' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if documents %}
+  <h3 class="h5">Raporty i faktury</h3>
+  <div class="table-responsive mb-4">
+    <table class="table table-striped table-bordered table-sm">
+      <thead class="table-secondary">
+        <tr>
+          <th>Plik</th>
+          <th>Okres</th>
+          <th>Rodzaj</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for document in documents %}
+        <tr>
+          <td>{{ document.label }}</td>
+          <td>{{ document.period or '—' }}</td>
+          <td>{{ document.kind }}</td>
+          <td>
+            {% if document.id in available_documents %}
+            <a href="{{ url_for('routes.admin_archiwum_file', project_id=project.id, document_id=document.id) }}">Pobierz</a>
+            {% else %}
+            <span class="text-muted">brak pliku</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  <a href="{{ url_for('routes.admin_archiwum') }}" class="btn btn-secondary">Powrót do archiwum</a>
+{% endblock %}

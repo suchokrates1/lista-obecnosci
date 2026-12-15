@@ -120,9 +120,33 @@ class ArchivedProject(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String, nullable=False)
     archived_at = db.Column(db.DateTime, default=datetime.utcnow)
+    start_date = db.Column(db.Date, nullable=True)
+    end_date = db.Column(db.Date, nullable=True)
+    total_hours = db.Column(db.Float, nullable=True)
+    hourly_rate = db.Column(db.Float, nullable=True)
+    used_hours = db.Column(db.Float, nullable=True)
+    settings_json = db.Column(db.Text, nullable=True)
+    # False for older stats-only rows such as ShareOKO III.
+    snapshot_complete = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
 
     participants = db.relationship(
         "ArchivedParticipant", back_populates="project", cascade="all, delete-orphan"
+    )
+    sessions = db.relationship(
+        "ArchivedSession",
+        back_populates="project",
+        cascade="all, delete-orphan",
+        order_by="ArchivedSession.session_date",
+    )
+    attendances = db.relationship(
+        "ArchivedAttendance",
+        back_populates="project",
+        cascade="all, delete-orphan",
+    )
+    documents = db.relationship(
+        "ArchivedDocument",
+        back_populates="project",
+        cascade="all, delete-orphan",
     )
 
     def __repr__(self) -> str:  # pragma: no cover - trivial
@@ -132,17 +156,121 @@ class ArchivedProject(db.Model):
 class ArchivedParticipant(db.Model):
     __tablename__ = "archived_participant"
     id = db.Column(db.Integer, primary_key=True)
-    project_id = db.Column(db.Integer, db.ForeignKey("archived_project.id"), nullable=False)
+    project_id = db.Column(
+        db.Integer, db.ForeignKey("archived_project.id"), nullable=False, index=True
+    )
     participant_name = db.Column(db.String, nullable=False)
     trainer_name = db.Column(db.String)
     sessions_present = db.Column(db.Integer, default=0)
     total_sessions = db.Column(db.Integer, default=0)
     percent = db.Column(db.Float, default=0)
+    source_uczestnik_id = db.Column(db.Integer, nullable=True)
+    trainer_source_id = db.Column(db.Integer, nullable=True)
 
     project = db.relationship("ArchivedProject", back_populates="participants")
+    attendances = db.relationship(
+        "ArchivedAttendance", back_populates="participant", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        db.Index(
+            "uq_archived_participant_source",
+            "project_id",
+            "source_uczestnik_id",
+            unique=True,
+            sqlite_where=db.text("source_uczestnik_id IS NOT NULL"),
+        ),
+    )
 
     def __repr__(self) -> str:  # pragma: no cover - trivial
         return f"<ArchivedParticipant id={self.id} name='{self.participant_name}'>"
+
+
+class ArchivedSession(db.Model):
+    __tablename__ = "archived_session"
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(
+        db.Integer, db.ForeignKey("archived_project.id"), nullable=False, index=True
+    )
+    source_zajecia_id = db.Column(db.Integer, nullable=True)
+    trainer_source_id = db.Column(db.Integer, nullable=True)
+    trainer_name = db.Column(db.String, nullable=False)
+    session_date = db.Column(db.DateTime, nullable=False)
+    duration_hours = db.Column(db.Float, nullable=False, default=0)
+    report_sent = db.Column(db.Boolean, nullable=False, default=False)
+
+    project = db.relationship("ArchivedProject", back_populates="sessions")
+    attendances = db.relationship(
+        "ArchivedAttendance", back_populates="session", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        db.Index(
+            "uq_archived_session_source",
+            "project_id",
+            "source_zajecia_id",
+            unique=True,
+            sqlite_where=db.text("source_zajecia_id IS NOT NULL"),
+        ),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - trivial
+        return f"<ArchivedSession id={self.id} date={self.session_date}>"
+
+
+class ArchivedAttendance(db.Model):
+    __tablename__ = "archived_attendance"
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(
+        db.Integer, db.ForeignKey("archived_project.id"), nullable=False, index=True
+    )
+    session_id = db.Column(
+        db.Integer, db.ForeignKey("archived_session.id"), nullable=False, index=True
+    )
+    participant_id = db.Column(
+        db.Integer, db.ForeignKey("archived_participant.id"), nullable=False, index=True
+    )
+
+    project = db.relationship("ArchivedProject", back_populates="attendances")
+    session = db.relationship("ArchivedSession", back_populates="attendances")
+    participant = db.relationship("ArchivedParticipant", back_populates="attendances")
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "session_id", "participant_id", name="uq_archived_attendance_pair"
+        ),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - trivial
+        return (
+            f"<ArchivedAttendance session={self.session_id} "
+            f"participant={self.participant_id}>"
+        )
+
+
+class ArchivedDocument(db.Model):
+    __tablename__ = "archived_document"
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(
+        db.Integer, db.ForeignKey("archived_project.id"), nullable=False, index=True
+    )
+    kind = db.Column(db.String, nullable=False)
+    label = db.Column(db.String, nullable=False)
+    period = db.Column(db.String, nullable=True)
+    trainer_name = db.Column(db.String, nullable=True)
+    original_path = db.Column(db.String, nullable=False)
+    stored_name = db.Column(db.String, nullable=False)
+
+    project = db.relationship("ArchivedProject", back_populates="documents")
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "project_id", "kind", "original_path", name="uq_archived_document_source"
+        ),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - trivial
+        return f"<ArchivedDocument id={self.id} kind='{self.kind}'>"
 
 
 def init_db(app):

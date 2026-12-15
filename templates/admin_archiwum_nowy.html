@@ -1,0 +1,119 @@
+{% extends 'base.html' %}
+{% block title %}Archiwizuj edycję{% endblock %}
+{% block content %}
+  <h2 class="mb-3">Archiwizacja bieżącej edycji</h2>
+  <div class="alert alert-warning" role="alert">
+    <p class="mb-2">
+      Najpierw powstaje pełna kopia
+      {% if start %}zajęć od {{ start.strftime('%Y-%m-%d') }}{% else %}wszystkich zajęć{% endif %},
+      obecności, uczestników i plików. Kopia jest sprawdzana (liczby muszą się zgadzać).
+      Dopiero potem z bieżącej edycji znikają
+      <strong>{{ reset_info.sessions }} zajęć</strong> i
+      <strong>{{ reset_info.participants }} uczestników</strong> wraz z ich obecnościami.
+      {% if reset_info.kept_sessions %}
+        Zajęcia sprzed daty rozpoczęcia ({{ reset_info.kept_sessions }}) zostają.
+      {% endif %}
+    </p>
+    <p class="mb-0">
+      Zostają prowadzący, konta, licznik faktur, ustawienia KSeF i archiwum.
+      Odznaczeni prowadzący nie trafią do kopii, ale ich zajęcia z tej edycji i tak zostaną usunięte.
+      Jeśli kopia albo jej sprawdzenie się nie uda, nic nie zostanie skasowane.
+    </p>
+  </div>
+
+  {% with messages = get_flashed_messages(with_categories=True) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  {% if incomplete %}
+  <div class="alert alert-warning" role="alert">
+    Istnieje już archiwum „{{ incomplete.name }}” (id {{ incomplete.id }}) zapisane tylko jako statystyki.
+    Dla ShareOKO IV uzupełnij ten wpis i wyczyść edycję poleceniem
+    <code>flask upgrade-shareoko-iv --then-reset --start-date 2026-04-18</code>
+    albo przyciskiem na stronie tego archiwum. Ta strona utworzyłaby drugą kopię.
+  </div>
+  {% endif %}
+
+  <form method="post" onsubmit="return confirm('Po udanej kopii zostaną usunięte {{ reset_info.sessions }} zajęć i {{ reset_info.participants }} uczestników. Kontynuować?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="mb-3">
+      <label class="form-label" for="archive-name">Nazwa w archiwum</label>
+      <input class="form-control" id="archive-name" name="name" value="{{ course_name }}" required>
+    </div>
+
+    <h3 class="h5">Prowadzący</h3>
+    <p class="text-muted">Odznaczone osoby nie trafią do kopii. Konta testowe (niezatwierdzone, z losową nazwą) są odznaczone.</p>
+    {% if trainers %}
+    <div class="table-responsive mb-3">
+      <table class="table table-sm table-bordered align-middle">
+        <thead class="table-secondary">
+          <tr>
+            <th>Kopiuj</th>
+            <th>Prowadzący</th>
+            <th>Zajęcia edycji</th>
+            <th>Uczestnicy</th>
+            <th>Konto</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in trainers %}
+          <tr>
+            <td>
+              <input class="form-check-input" type="checkbox" name="include_trainer" value="{{ row.id }}" {% if not row.suspicious %}checked{% endif %} aria-label="Kopiuj {{ row.name }}">
+            </td>
+            <td>
+              {{ row.name }}
+              {% if row.suspicious %}<span class="badge text-bg-warning">konto testowe</span>{% endif %}
+            </td>
+            <td>{{ row.sessions }}</td>
+            <td>{{ row.participants }}</td>
+            <td>
+              {% if not row.has_user %}brak konta
+              {% elif row.approved %}zatwierdzone
+              {% else %}niezatwierdzone{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p>Brak prowadzących. Zapisana zostanie sama konfiguracja edycji.</p>
+    {% endif %}
+
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" value="1" id="exclude_test_participants" name="exclude_test_participants" checked>
+      <label class="form-check-label" for="exclude_test_participants">
+        Pomiń uczestników o losowych nazwach należących do niezatwierdzonych kont.
+      </label>
+    </div>
+    <h3 class="h5">Następna edycja</h3>
+    <p class="text-muted">Puste pola nazwy i daty je czyszczą. Pusty limit godzin zostawia obecny{% if total_hours %} ({{ total_hours }} h){% endif %}.</p>
+    <div class="row mb-3">
+      <div class="col-md-4">
+        <label class="form-label" for="new-name">Nazwa nowej edycji</label>
+        <input class="form-control" id="new-name" name="new_name" placeholder="np. ShareOKO V">
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" for="new-start">Data rozpoczęcia</label>
+        <input class="form-control" id="new-start" name="new_start_date" type="date">
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" for="new-hours">Limit godzin</label>
+        <input class="form-control" id="new-hours" name="new_total_hours" inputmode="decimal" placeholder="{{ total_hours }}">
+      </div>
+    </div>
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" value="1" id="confirm_archive" name="confirm_archive" required>
+      <label class="form-check-label" for="confirm_archive">
+        Potwierdzam archiwizację. Po udanej kopii znikną {{ reset_info.sessions }} zajęć i {{ reset_info.participants }} uczestników.
+      </label>
+    </div>
+    <button type="submit" class="btn btn-primary">Archiwizuj edycję</button>
+    <a href="{{ url_for('routes.admin_archiwum') }}" class="btn btn-secondary">Anuluj</a>
+  </form>
+{% endblock %}

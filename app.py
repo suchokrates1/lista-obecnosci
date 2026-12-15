@@ -309,6 +309,160 @@ def create_app():
             else:
                 click.echo("Email sent to configured coordinator address")
 
+    @app.cli.command("archive-edition")
+    @click.option("--yes", is_flag=True, help="Required. Archives, then deletes the live edition.")
+    @click.option("--name", default=None, help="Archive name. Defaults to the current course name.")
+    @click.option("--new-name", default=None, help="Name of the next edition. Empty clears it.")
+    @click.option("--new-start-date", default=None, help="Start of the next edition (YYYY-MM-DD). Empty clears it.")
+    @click.option("--new-total-hours", default=None, help="Hour limit for the next edition. Empty keeps the current limit.")
+    @click.option(
+        "--include-test-accounts",
+        is_flag=True,
+        help="Keep unapproved trainers and participants with random-letter names.",
+    )
+    @click.option(
+        "--exclude-trainer",
+        "exclude_trainers",
+        multiple=True,
+        type=int,
+        help="Trainer id to leave out of the snapshot. Their edition sessions are still deleted.",
+    )
+    def archive_edition_command(yes, name, new_name, new_start_date, new_total_hours, include_test_accounts, exclude_trainers):
+        """Snapshot the edition, verify it, then clear live data and open the next one."""
+        if not yes:
+            raise click.ClickException(
+                "Refusing to archive. This copies the edition, then deletes its "
+                "participants, attendance and sessions. Trainers, users, the invoice "
+                "counter, KSeF settings and the archive stay. Re-run with --yes."
+            )
+        from archive_service import (
+            ArchiveError,
+            archive_current_edition,
+            parse_cli_date,
+            parse_optional_hours,
+        )
+
+        try:
+            result = archive_current_edition(
+                name=name,
+                exclude_trainer_ids=set(exclude_trainers),
+                include_test_trainers=include_test_accounts,
+                exclude_test_participants=not include_test_accounts,
+                new_name=new_name,
+                new_start=parse_cli_date(new_start_date),
+                new_total_hours=parse_optional_hours(new_total_hours),
+            )
+        except ArchiveError as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(
+            f"Archived {result.name} as id {result.project_id}: "
+            f"{result.sessions_added} sessions, {result.participants_added} participants, "
+            f"{result.attendance_added} attendance rows, {result.documents_added} documents. "
+            f"Removed {result.sessions_removed} live sessions, "
+            f"{result.participants_removed} participants and "
+            f"{result.attendance_removed} attendance rows. "
+            "Trainers, users and the archive were kept."
+        )
+
+    @app.cli.command("upgrade-shareoko-iv")
+    @click.option("--project-id", default=2, show_default=True, type=int)
+    @click.option(
+        "--start-date",
+        default=None,
+        help="Edition start (YYYY-MM-DD). Default: stored date, setting, or 2026-04-18.",
+    )
+    @click.option(
+        "--include-test-accounts",
+        is_flag=True,
+        help="Also copy unapproved random-letter trainers and participants.",
+    )
+    @click.option(
+        "--exclude-trainer",
+        "exclude_trainers",
+        multiple=True,
+        type=int,
+        help="Trainer id to leave out.",
+    )
+    @click.option(
+        "--then-reset",
+        is_flag=True,
+        help="After a verified snapshot, clear the live edition and reset its settings.",
+    )
+    @click.option("--new-name", default=None, help="Next edition name, used with --then-reset.")
+    @click.option("--new-start-date", default=None, help="Next edition start (YYYY-MM-DD), used with --then-reset.")
+    @click.option("--new-total-hours", default=None, help="Next hour limit, used with --then-reset. Empty keeps the current limit.")
+    def upgrade_shareoko_iv_command(
+        project_id,
+        start_date,
+        include_test_accounts,
+        exclude_trainers,
+        then_reset,
+        new_name,
+        new_start_date,
+        new_total_hours,
+    ):
+        """Fill the ShareOKO IV stats archive from live data. Idempotent."""
+        from archive_service import (
+            ArchiveError,
+            parse_cli_date,
+            parse_optional_hours,
+            upgrade_shareoko_iv,
+        )
+
+        try:
+            result = upgrade_shareoko_iv(
+                project_id=project_id,
+                start=parse_cli_date(start_date),
+                include_test_trainers=include_test_accounts,
+                exclude_test_participants=not include_test_accounts,
+                exclude_trainer_ids=set(exclude_trainers),
+                then_reset=then_reset,
+                new_name=new_name,
+                new_start=parse_cli_date(new_start_date),
+                new_total_hours=parse_optional_hours(new_total_hours),
+            )
+        except ArchiveError as exc:
+            raise click.ClickException(str(exc)) from exc
+        message = (
+            f"Upgraded {result.name} id {result.project_id}: "
+            f"+{result.sessions_added} sessions, +{result.participants_added} participants, "
+            f"+{result.attendance_added} attendance, +{result.documents_added} documents. "
+            "Existing summary stats were kept."
+        )
+        if then_reset:
+            message += (
+                f" Removed {result.sessions_removed} live sessions, "
+                f"{result.participants_removed} participants and "
+                f"{result.attendance_removed} attendance rows."
+            )
+        else:
+            message += " Live data was not deleted."
+        click.echo(message)
+
+    @app.cli.command("reset-edition")
+    @click.option(
+        "--yes",
+        is_flag=True,
+        help="Required. Deletes live attendance, edition sessions and participants.",
+    )
+    def reset_edition_command(yes):
+        """Clear the live edition without archiving it. Settings stay."""
+        if not yes:
+            raise click.ClickException(
+                "Refusing to reset the live edition. This deletes attendance, "
+                "sessions from project_start_date onward, and participants. "
+                "Archive rows are kept. Re-run with --yes."
+            )
+        from archive_service import reset_current_edition
+
+        result = reset_current_edition()
+        click.echo(
+            f"Removed {result.sessions_deleted} sessions, "
+            f"{result.participants_deleted} participants, "
+            f"{result.attendance_deleted} attendance rows. "
+            "Trainers, users and the archive were not touched."
+        )
+
     @app.errorhandler(403)
     def forbidden(_):
         return render_template("403.html"), 403

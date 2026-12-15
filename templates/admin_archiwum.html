@@ -1,64 +1,87 @@
 {% extends 'base.html' %}
 {% block title %}Archiwum{% endblock %}
 {% block content %}
-  <h2 class="mb-4">Archiwum projektów</h2>
+  <div class="d-flex justify-content-between align-items-center mb-4">
+    <h2 class="mb-0">Archiwum projektów</h2>
+    <a href="{{ url_for('routes.admin_archive_new') }}" class="btn btn-primary">Archiwizuj bieżącą edycję</a>
+  </div>
+
+  {% with messages = get_flashed_messages(with_categories=True) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
 
   {% if not projects %}
     <p class="text-muted">Brak zarchiwizowanych projektów.</p>
+  {% else %}
+  <div class="table-responsive">
+    <table class="table table-striped table-bordered align-middle">
+      <caption class="visually-hidden">Zarchiwizowane projekty</caption>
+      <thead class="table-secondary">
+        <tr>
+          <th>Projekt</th>
+          <th>Data archiwizacji</th>
+          <th>Uczestnicy</th>
+          <th>Zakres</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for project in projects %}
+        <tr>
+          <td>{{ project.name }}</td>
+          <td>{{ project.archived_at.strftime('%Y-%m-%d') if project.archived_at else '—' }}</td>
+          <td>{{ project.participants|length }}</td>
+          <td>
+            {% if project.snapshot_complete %}
+              <span class="badge text-bg-success">Pełna kopia</span>
+            {% else %}
+              <span class="badge text-bg-secondary">Tylko statystyki</span>
+            {% endif %}
+            {% if project.start_date %}
+              <small class="text-muted d-block">od {{ project.start_date.isoformat() }}{% if project.end_date %} do {{ project.end_date.isoformat() }}{% endif %}</small>
+            {% endif %}
+          </td>
+          <td class="text-nowrap">
+            <a class="btn btn-sm btn-outline-primary" href="{{ url_for('routes.admin_archiwum_detail', project_id=project.id) }}">Otwórz</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% endif %}
 
-  <div class="accordion" id="archiveAccordion">
-    {% for project in projects %}
-    <div class="accordion-item">
-      <h2 class="accordion-header" id="heading{{ project.id }}">
-        <button class="accordion-button {% if not loop.first %}collapsed{% endif %}" type="button" data-bs-toggle="collapse" data-bs-target="#collapse{{ project.id }}" aria-expanded="{{ 'true' if loop.first else 'false' }}" aria-controls="collapse{{ project.id }}">
-          {{ project.name }}
-          <span class="badge bg-secondary ms-2">{{ project.participants|length }} uczestników</span>
-          <small class="text-muted ms-2">{{ project.archived_at.strftime('%Y-%m-%d') if project.archived_at }}</small>
-        </button>
-      </h2>
-      <div id="collapse{{ project.id }}" class="accordion-collapse collapse {% if loop.first %}show{% endif %}" aria-labelledby="heading{{ project.id }}" data-bs-parent="#archiveAccordion">
-        <div class="accordion-body">
-          <table class="table table-striped table-hover table-bordered mb-0">
-            <caption class="visually-hidden">Uczestnicy projektu {{ project.name }}</caption>
-            <thead class="table-secondary">
-              <tr>
-                <th>Uczestnik</th>
-                <th>Prowadzący</th>
-                <th>Obecności</th>
-                <th>Frekwencja</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for p in project.participants|sort(attribute='participant_name') %}
-              <tr>
-                <td>{{ p.participant_name }}</td>
-                <td>{{ p.trainer_name }}</td>
-                <td>{{ p.sessions_present }}/{{ p.total_sessions }}</td>
-                <td>
-                  <div class="d-flex align-items-center">
-                    <div class="progress flex-grow-1 me-2" style="height: 6px;">
-                      <div
-                        class="progress-bar {% if p.percent >= 80 %}bg-success{% elif p.percent >= 50 %}bg-warning{% else %}bg-danger{% endif %}"
-                        role="progressbar"
-                        style="width: {{ p.percent }}%"
-                        aria-valuenow="{{ p.percent }}"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                      ></div>
-                    </div>
-                    <small class="text-nowrap">{{ '%.0f'|format(p.percent) }}%</small>
-                  </div>
-                </td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-    {% endfor %}
-  </div>
+  <a href="{{ url_for('routes.admin_dashboard') }}" class="btn btn-secondary">Powrót</a>
 
-  <a href="{{ url_for('routes.admin_dashboard') }}" class="btn btn-secondary mt-3">Powrót</a>
+  <details class="card border-danger mt-5">
+    <summary class="card-header text-danger">Opcja zaawansowana: wyczyść edycję bez archiwizacji</summary>
+    <div class="card-body">
+      <p class="mb-2">
+        Zwykła archiwizacja sama czyści edycję po udanej kopii. Ten formularz kasuje dane bez nowej kopii.
+        Usunie uczestników, obecności oraz zajęcia
+        {% if reset_info.start %}od {{ reset_info.start.strftime('%Y-%m-%d') }}{% else %}bez daty początkowej (wszystkie){% endif %}:
+        {{ reset_info.sessions }} zajęć i {{ reset_info.participants }} uczestników.
+        {% if reset_info.kept_sessions %}
+          Starsze zajęcia ({{ reset_info.kept_sessions }}) zostaną.
+        {% endif %}
+        Prowadzący, konta, ustawienia i archiwum zostaną.
+      </p>
+      <form method="post" action="{{ url_for('routes.admin_archive_reset') }}" onsubmit="return confirm('To usunie obecności, zajęcia tej edycji i uczestników. Archiwum zostanie. Kontynuować?');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="mb-3">
+          <label class="form-label" for="confirm_phrase">Wpisz nazwę bieżącej edycji: <strong>{{ reset_info.course_name }}</strong></label>
+          <input class="form-control" id="confirm_phrase" name="confirm_phrase" autocomplete="off" required>
+        </div>
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" value="1" id="confirm_reset" name="confirm_reset" required>
+          <label class="form-check-label" for="confirm_reset">Rozumiem, że te dane znikną z bieżącej edycji i że archiwum trzeba było zrobić wcześniej.</label>
+        </div>
+        <button type="submit" class="btn btn-danger">Wyczyść edycję</button>
+      </form>
+    </div>
+  </details>
 {% endblock %}
