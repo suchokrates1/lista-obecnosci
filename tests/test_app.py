@@ -454,9 +454,12 @@ def test_panel_raport_email_sending(client, app, monkeypatch):
 
     def fake_email(buf, data, typ=None, course=None, trainer=None, invoice_pdf_buf=None):
         sent["called"] = True
+        sent["data"] = data
+        sent["typ"] = typ
 
     monkeypatch.setattr("routes.panel.generuj_raport_miesieczny", dummy_report)
     monkeypatch.setattr("routes.panel.email_do_koordynatora", fake_email)
+    monkeypatch.setattr("routes.panel.warsaw_today", lambda: datetime(2026, 12, 14).date())
 
     client.post(
         "/login", data={"login": login_val, "hasło": "pass"}, follow_redirects=False
@@ -465,6 +468,8 @@ def test_panel_raport_email_sending(client, app, monkeypatch):
     assert resp.status_code == 302
     assert resp.headers["Location"].endswith("/panel")
     assert sent.get("called")
+    assert sent["typ"] == "raport"
+    assert sent["data"] == "2026-12-14"
 
 
 def test_wyslij_zajecie_requires_login(client):
@@ -1539,6 +1544,8 @@ def test_settings_page_has_placeholder_buttons(client, app):
     html = resp.data.decode()
     for ph in ("{date}", "{course}", "{name}", "{login}", "{link}"):
         assert f'data-value="{ph}"' in html
+    assert "Stały dzień miesiąca" not in html
+    assert "Europe/Warsaw" in html
 
 
 def test_theme_totals_warning_zero_once_valid():

@@ -21,6 +21,7 @@ from utils import (
     process_signature,
 )
 from doc_generator import generuj_raport_miesieczny, generuj_liste_obecnosci
+from ksef_invoice import warsaw_today
 from io import BytesIO
 from werkzeug.security import generate_password_hash
 from werkzeug.utils import secure_filename
@@ -183,9 +184,6 @@ def admin_settings():
         "invoice_number_prefix",
         "invoice_number_counter",
         "invoice_number_template",
-        "invoice_issue_date_mode",
-        "invoice_issue_day_of_month",
-        "invoice_sale_date_mode",
     ]
 
     if request.method == "POST":
@@ -364,10 +362,11 @@ def raport(prowadzacy_id):
     if not 1 <= miesiac <= 12 or rok < 2000:
         abort(400)
     wyslij = request.args.get("wyslij") == "1"
+    generation_day = warsaw_today()
 
     wszystkie = Zajecia.query.filter_by(prowadzacy_id=prowadzacy_id).all()
     doc = generuj_raport_miesieczny(
-        prow, wszystkie, "rejestr.docx", "static", miesiac, rok
+        prow, wszystkie, "rejestr.docx", "static", miesiac, rok, generation_day
     )
 
     buf = BytesIO()
@@ -382,7 +381,8 @@ def raport(prowadzacy_id):
             month=miesiac,
             year=rok,
             prowadzacy_id=prow.id,
-            trainer_name=f"{prow.imie} {prow.nazwisko}"
+            trainer_name=f"{prow.imie} {prow.nazwisko}",
+            issue_date=generation_day,
         )
         
         if invoice_success:
@@ -393,11 +393,11 @@ def raport(prowadzacy_id):
         # Wysyłanie emaila z raportem i fakturą
         try:
             email_do_koordynatora(
-                buf, 
-                f"{miesiac}_{rok}", 
-                typ="raport", 
+                buf,
+                generation_day.isoformat(),
+                typ="raport",
                 trainer=prow,
-                invoice_pdf_buf=invoice_pdf_buffer
+                invoice_pdf_buf=invoice_pdf_buffer,
             )
             flash("Raport został wysłany e-mailem", "success")
             if invoice_pdf_buffer:

@@ -1,7 +1,9 @@
 import os
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+import pytest
 from pypdf import PdfReader
 
 from ksef_client import resolve_ksef_token
@@ -34,17 +36,19 @@ def test_create_invoice_matches_vest_media_numbering_and_dates(monkeypatch):
         "INVOICE_NUMBER_TEMPLATE": "{prefix}{counter}/{month}/{year}",
         "INVOICE_ISSUE_DATE_MODE": "report_month_day",
         "INVOICE_ISSUE_DAY_OF_MONTH": "26",
-        "INVOICE_SALE_DATE_MODE": "issue_date",
+        "INVOICE_SALE_DATE_MODE": "month_end",
     }
     for key, value in env.items():
         monkeypatch.setenv(key, value)
+    frozen = datetime(2026, 1, 20, 15, 30, tzinfo=ZoneInfo("Europe/Warsaw"))
+    monkeypatch.setattr("ksef_invoice.warsaw_now", lambda: frozen)
 
     invoice = create_invoice_from_monthly_report(hours=6.5, month=1, year=2026)
 
     assert invoice.invoice_number == "A1/1/2026"
-    assert invoice.issue_date.strftime("%Y-%m-%d") == "2026-01-26"
-    assert invoice.sale_date.strftime("%Y-%m-%d") == "2026-01-26"
-    assert invoice.payment_deadline.strftime("%Y-%m-%d") == "2026-02-09"
+    assert invoice.issue_date.strftime("%Y-%m-%d") == "2026-01-20"
+    assert invoice.sale_date.strftime("%Y-%m-%d") == "2026-01-20"
+    assert invoice.payment_deadline.strftime("%Y-%m-%d") == "2026-02-03"
 
 
 def test_create_invoice_falls_back_when_number_template_is_blank(monkeypatch):
@@ -146,6 +150,86 @@ def test_create_invoice_uses_existing_local_numbers(monkeypatch, tmp_path):
     invoice = create_invoice_from_monthly_report(hours=8, month=5, year=2026)
 
     assert invoice.invoice_number == "A3/5/2026"
+
+
+def test_fixed_day_setting_cannot_produce_a_future_issue_date(monkeypatch):
+    env = {
+        "INVOICE_ISSUER_NAME": "Jan Kowalski",
+        "INVOICE_ISSUER_NIP": "1234567890",
+        "INVOICE_PAYMENT_DEADLINE_DAYS": "14",
+        "INVOICE_NUMBER_PREFIX": "A",
+        "INVOICE_NUMBER_COUNTER": "1",
+        "INVOICE_NUMBER_TEMPLATE": "{prefix}{counter}/{month}/{year}",
+        "INVOICE_ISSUE_DATE_MODE": "report_month_day",
+        "INVOICE_ISSUE_DAY_OF_MONTH": "26",
+        "INVOICE_SALE_DATE_MODE": "month_end",
+        "KSEF_ENABLED": "0",
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    frozen = datetime(2026, 12, 14, 15, 30, tzinfo=ZoneInfo("Europe/Warsaw"))
+    monkeypatch.setattr("ksef_invoice.warsaw_now", lambda: frozen)
+
+    invoice = create_invoice_from_monthly_report(hours=6.5, month=12, year=2026)
+    xml = generate_fa3_xml(invoice)
+
+    assert invoice.issue_date.strftime("%Y-%m-%d") == "2026-12-14"
+    assert invoice.sale_date.strftime("%Y-%m-%d") == "2026-12-14"
+    assert invoice.payment_deadline.strftime("%Y-%m-%d") == "2026-12-28"
+    assert "<P_1>2026-12-14</P_1>" in xml
+    assert "<P_6>2026-12-14</P_6>" in xml
+    assert "<DataWytworzeniaFa>2026-12-14T14:30:00Z</DataWytworzeniaFa>" in xml
+
+
+def test_early_morning_warsaw_date_is_not_a_future_utc_timestamp(monkeypatch):
+    monkeypatch.setenv("KSEF_ENABLED", "0")
+    monkeypatch.setenv("INVOICE_ISSUE_DAY_OF_MONTH", "26")
+    frozen = datetime(2026, 12, 15, 0, 30, tzinfo=ZoneInfo("Europe/Warsaw"))
+    monkeypatch.setattr("ksef_invoice.warsaw_now", lambda: frozen)
+
+    invoice = create_invoice_from_monthly_report(hours=1, month=12, year=2026)
+    xml = generate_fa3_xml(invoice)
+
+    assert "<P_1>2026-12-15</P_1>" in xml
+    assert "<P_6>2026-12-15</P_6>" in xml
+    assert "<DataWytworzeniaFa>2026-12-14T23:30:00Z</DataWytworzeniaFa>" in xml
+
+
+def test_explicit_issue_date_backdates_sale_and_payment_deadline(monkeypatch):
+    monkeypatch.setenv("INVOICE_PAYMENT_DEADLINE_DAYS", "14")
+    monkeypatch.setenv("INVOICE_ISSUE_DATE_MODE", "report_month_day")
+    monkeypatch.setenv("INVOICE_ISSUE_DAY_OF_MONTH", "26")
+    monkeypatch.setenv("KSEF_ENABLED", "0")
+    frozen = datetime(2026, 12, 15, 11, 0, tzinfo=ZoneInfo("Europe/Warsaw"))
+    monkeypatch.setattr("ksef_invoice.warsaw_now", lambda: frozen)
+
+    invoice = create_invoice_from_monthly_report(
+        hours=4,
+        month=12,
+        year=2026,
+        issue_date=date(2026, 12, 14),
+    )
+    xml = generate_fa3_xml(invoice)
+
+    assert invoice.issue_date.strftime("%Y-%m-%d") == "2026-12-14"
+    assert invoice.sale_date.strftime("%Y-%m-%d") == "2026-12-14"
+    assert invoice.payment_deadline.strftime("%Y-%m-%d") == "2026-12-28"
+    assert "<P_1>2026-12-14</P_1>" in xml
+    assert "<P_6>2026-12-14</P_6>" in xml
+    assert "<DataWytworzeniaFa>2026-12-15T10:00:00Z</DataWytworzeniaFa>" in xml
+
+
+def test_future_issue_date_is_rejected(monkeypatch):
+    frozen = datetime(2026, 12, 14, 15, 30, tzinfo=ZoneInfo("Europe/Warsaw"))
+    monkeypatch.setattr("ksef_invoice.warsaw_now", lambda: frozen)
+
+    with pytest.raises(ValueError, match="przyszłości"):
+        create_invoice_from_monthly_report(
+            hours=1,
+            month=12,
+            year=2026,
+            issue_date=date(2026, 12, 26),
+        )
 
 
 def test_generate_fa3_xml_for_vat_exempt_invoice(monkeypatch):

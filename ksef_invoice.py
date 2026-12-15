@@ -1,9 +1,8 @@
 """KSeF invoice domain model and FA(3) XML generator."""
 from __future__ import annotations
 
-from calendar import monthrange
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import logging
 import os
@@ -13,8 +12,72 @@ from typing import Dict, Optional
 import uuid
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+
+
+def warsaw_now() -> datetime:
+    """Current time in Europe/Warsaw."""
+    return datetime.now(WARSAW)
+
+
+def warsaw_today() -> date:
+    """Calendar day of the panel click, in Europe/Warsaw."""
+    return warsaw_now().date()
+
+
+def warsaw_now_naive() -> datetime:
+    """Warsaw wall time without tzinfo, for date fields stored as naive datetimes."""
+    return warsaw_now().replace(tzinfo=None)
+
+
+def format_data_wytworzenia(moment: Optional[datetime] = None) -> str:
+    """UTC timestamp for DataWytworzeniaFa.
+
+    Naive values are treated as Europe/Warsaw wall time. The ``Z`` suffix is
+    real UTC, so the instant is never ahead of KSeF's clock. Between 00:00 and
+    01:00 (02:00 in summer) the UTC calendar date is still the previous day.
+    """
+    if moment is None:
+        moment = warsaw_now()
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=WARSAW)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _calendar_day(value: date | datetime) -> date:
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(WARSAW)
+        return value.date()
+    if isinstance(value, date):
+        return value
+    raise TypeError("issue_date must be a date or datetime")
+
+
+def resolve_issue_date(explicit: date | datetime | None = None) -> datetime:
+    """Issue date for a normal send, or an explicit one-off date.
+
+    Stored ``invoice_issue_date_mode`` / ``INVOICE_ISSUE_DATE_MODE`` and
+    ``invoice_issue_day_of_month`` are ignored. A fixed day such as the 26th
+    made P_1 later than the day KSeF received the invoice, and KSeF rejects
+    that with "Data wystawienia faktury nie może być późniejsza niż data
+    przyjęcia do systemu".
+    """
+    if explicit is None:
+        day = warsaw_today()
+    else:
+        day = _calendar_day(explicit)
+        if day > warsaw_today():
+            raise ValueError(
+                f"Data wystawienia {day.isoformat()} jest w przyszłości. "
+                "KSeF odrzuca fakturę, gdy data wystawienia jest późniejsza "
+                "niż dzień przyjęcia do systemu."
+            )
+    return datetime(day.year, day.month, day.day)
 
 KSEF_FA3_NS = "http://crd.gov.pl/wzor/2025/06/25/13775/"
 XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
@@ -116,9 +179,10 @@ class InvoiceData:
     recipient_phone: str = ""
 
     invoice_number: str = ""
-    issue_date: datetime = field(default_factory=datetime.now)
-    sale_date: datetime = field(default_factory=datetime.now)
-    payment_deadline: datetime = field(default_factory=lambda: datetime.now() + timedelta(days=14))
+    issue_date: datetime = field(default_factory=warsaw_now_naive)
+    sale_date: datetime = field(default_factory=warsaw_now_naive)
+    created_at: datetime = field(default_factory=warsaw_now)
+    payment_deadline: datetime = field(default_factory=lambda: warsaw_now_naive() + timedelta(days=14))
     payment_method: str = "6"
     issue_place: str = ""
 
@@ -198,9 +262,6 @@ def load_invoice_settings_from_env() -> Dict[str, str]:
         "invoice_number_template": os.getenv(
             "INVOICE_NUMBER_TEMPLATE", "{prefix}{counter}/{month}/{year}"
         ),
-        "invoice_issue_date_mode": os.getenv("INVOICE_ISSUE_DATE_MODE", "report_month_day"),
-        "invoice_issue_day_of_month": os.getenv("INVOICE_ISSUE_DAY_OF_MONTH", "26"),
-        "invoice_sale_date_mode": os.getenv("INVOICE_SALE_DATE_MODE", "issue_date"),
     }
 
 
@@ -341,30 +402,6 @@ def generate_invoice_number(month: int, year: int) -> str:
         return f"{prefix}{counter}/{month}/{year}"
 
 
-def _resolve_issue_date(month: int, year: int, settings: Dict[str, str]) -> datetime:
-    mode = (settings.get("invoice_issue_date_mode") or "report_month_day").strip().lower()
-    if mode == "today":
-        return datetime.now()
-
-    last_day = monthrange(year, month)[1]
-    raw_day = settings.get("invoice_issue_day_of_month", "26") or "26"
-    try:
-        issue_day = int(raw_day)
-    except ValueError:
-        logger.warning("Invalid INVOICE_ISSUE_DAY_OF_MONTH %r, falling back to 26", raw_day)
-        issue_day = 26
-
-    issue_day = min(max(issue_day, 1), last_day)
-    return datetime(year, month, issue_day)
-
-
-def _resolve_sale_date(issue_date: datetime, month: int, year: int, settings: Dict[str, str]) -> datetime:
-    mode = (settings.get("invoice_sale_date_mode") or "issue_date").strip().lower()
-    if mode == "month_end":
-        return datetime(year, month, monthrange(year, month)[1])
-    return issue_date
-
-
 def increment_invoice_counter(month: int, year: int, invoice_number: Optional[str] = None) -> None:
     from model import Setting, db
 
@@ -408,7 +445,20 @@ def create_invoice_from_monthly_report(
     month: int,
     year: int,
     trainer_name: Optional[str] = None,
+    issue_date: date | datetime | None = None,
 ) -> InvoiceData:
+    """Build an invoice for one trainer-month.
+
+    ``issue_date`` is only for a one-off backdated invoice. Leave it empty in
+    the panel flow: the issue date and the sale date are then the Warsaw
+    calendar day of the call. ``created_at`` (DataWytworzeniaFa) is always the
+    moment the XML is built. A future ``issue_date`` raises ``ValueError``.
+    """
+    now = warsaw_now()
+    if issue_date is None:
+        resolved_issue = datetime(now.year, now.month, now.day)
+    else:
+        resolved_issue = resolve_issue_date(issue_date)
     settings = load_invoice_settings_from_env()
     invoice = InvoiceData()
 
@@ -431,8 +481,9 @@ def create_invoice_from_monthly_report(
     invoice.recipient_country = settings["invoice_recipient_country"]
 
     invoice.invoice_number = generate_invoice_number(month, year)
-    invoice.issue_date = _resolve_issue_date(month, year, settings)
-    invoice.sale_date = _resolve_sale_date(invoice.issue_date, month, year, settings)
+    invoice.created_at = now
+    invoice.issue_date = resolved_issue
+    invoice.sale_date = resolved_issue
     invoice.payment_deadline = invoice.issue_date + timedelta(
         days=int(settings["invoice_payment_deadline_days"] or "14")
     )
@@ -463,7 +514,7 @@ def create_payment_method_correction_xml(
     correction_type: str = "1",
     correction_date: Optional[datetime] = None,
 ) -> str:
-    correction_date = correction_date or datetime.now()
+    correction_date = correction_date or warsaw_now()
     namespaces = {"fa": KSEF_FA3_NS}
     root = ET.fromstring(original_invoice_xml)
 
@@ -494,7 +545,7 @@ def create_payment_method_correction_xml(
     kod_formularza.set("wersjaSchemy", "1-0E")
     kod_formularza.text = "FA"
     ET.SubElement(naglowek, "WariantFormularza").text = "3"
-    ET.SubElement(naglowek, "DataWytworzeniaFa").text = correction_date.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ET.SubElement(naglowek, "DataWytworzeniaFa").text = format_data_wytworzenia(correction_date)
     ET.SubElement(naglowek, "SystemInfo").text = "Lista Obecnosci"
 
     correction_root.append(_deep_copy_element(podmiot1))
@@ -542,7 +593,7 @@ def generate_fa3_xml(invoice: InvoiceData) -> str:
     kod_formularza.set("wersjaSchemy", "1-0E")
     kod_formularza.text = "FA"
     ET.SubElement(naglowek, "WariantFormularza").text = "3"
-    ET.SubElement(naglowek, "DataWytworzeniaFa").text = invoice.issue_date.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ET.SubElement(naglowek, "DataWytworzeniaFa").text = format_data_wytworzenia(invoice.created_at)
     ET.SubElement(naglowek, "SystemInfo").text = "Lista Obecnosci"
 
     podmiot1 = ET.SubElement(root, "Podmiot1")

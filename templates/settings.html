@@ -388,26 +388,11 @@
         </div>
 
         <h6 class="mt-4 mb-3">Daty na fakturze</h6>
-        <div class="row g-3">
-          <div class="col-md-4 form-floating">
-            <select class="form-select" id="invoice_issue_date_mode" name="invoice_issue_date_mode">
-              <option value="report_month_day" {% if values.invoice_issue_date_mode == 'report_month_day' %}selected{% endif %}>Stały dzień miesiąca raportu</option>
-              <option value="today" {% if values.invoice_issue_date_mode == 'today' %}selected{% endif %}>Bieżąca data</option>
-            </select>
-            <label for="invoice_issue_date_mode">Data wystawienia:</label>
-          </div>
-          <div class="col-md-4 form-floating">
-            <input type="number" min="1" max="31" class="form-control" id="invoice_issue_day_of_month" name="invoice_issue_day_of_month" placeholder="Dzień" value="{{ values.invoice_issue_day_of_month }}">
-            <label for="invoice_issue_day_of_month">Dzień miesiąca dla daty wystawienia:</label>
-          </div>
-          <div class="col-md-4 form-floating">
-            <select class="form-select" id="invoice_sale_date_mode" name="invoice_sale_date_mode">
-              <option value="issue_date" {% if values.invoice_sale_date_mode == 'issue_date' %}selected{% endif %}>Taka sama jak data wystawienia</option>
-              <option value="month_end" {% if values.invoice_sale_date_mode == 'month_end' %}selected{% endif %}>Ostatni dzień miesiąca raportu</option>
-            </select>
-            <label for="invoice_sale_date_mode">Data wykonania usługi:</label>
-          </div>
-        </div>
+        <p class="text-muted mb-0">
+          Data wystawienia, data wykonania usługi i data w raporcie oraz w temacie e-maila
+          są zawsze dniem kliknięcia „Wyślij” (strefa Europe/Warsaw).
+          Termin płatności liczy się od tej daty. Zapisany wcześniej stały dzień miesiąca jest ignorowany.
+        </p>
       </div>
     </div>
 

@@ -78,9 +78,11 @@ def test_generate_reports_email(app, monkeypatch, tmp_path):
 
     def fake_email(buf, data, typ=None, course=None, trainer=None, invoice_pdf_buf=None):
         sent["called"] = True
+        sent["data"] = data
 
     monkeypatch.setattr("app.generuj_raport_miesieczny", dummy_report)
     monkeypatch.setattr("app.email_do_koordynatora", fake_email)
+    monkeypatch.setattr("app.warsaw_today", lambda: datetime(2026, 12, 14).date())
     runner = app.test_cli_runner()
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(
@@ -88,6 +90,7 @@ def test_generate_reports_email(app, monkeypatch, tmp_path):
     )
     assert result.exit_code == 0
     assert sent.get("called")
+    assert sent["data"] == "2026-12-14"
 
 
 def test_send_demo_invoice_cli(app, monkeypatch, tmp_path):
@@ -132,3 +135,30 @@ def test_send_demo_invoice_cli(app, monkeypatch, tmp_path):
     assert sent["called"]
     assert sent["to"] == "demo@example.com"
     assert sent["invoice_pdf"] == b"pdf"
+
+
+def test_issue_invoice_cli_passes_explicit_date(app, monkeypatch):
+    trainer_id, _ = _setup_data(app)
+    captured = {}
+
+    def fake_generate(**kwargs):
+        captured.update(kwargs)
+        return True, "Faktura wystawiona", None, BytesIO(b"pdf")
+
+    monkeypatch.setattr("invoice_helper.generate_and_send_invoice", fake_generate)
+    runner = app.test_cli_runner()
+    result = runner.invoke(
+        args=[
+            "issue-invoice",
+            "--month", "12",
+            "--year", "2026",
+            "--trainer-id", str(trainer_id),
+            "--issue-date", "2026-12-14",
+        ]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured["prowadzacy_id"] == trainer_id
+    assert captured["month"] == 12
+    assert captured["year"] == 2026
+    assert captured["issue_date"] == datetime(2026, 12, 14).date()

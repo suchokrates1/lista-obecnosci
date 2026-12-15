@@ -142,11 +142,15 @@ Możliwe placeholdery w szablonie:
 - `{month_padded}`
 - `{year}`
 
-**Data wystawienia** - bieżąca data albo stały dzień miesiąca raportu
+**Data wystawienia i data wykonania usługi** - zawsze dzień kliknięcia „Wyślij” w panelu, w strefie Europe/Warsaw. To samo dotyczy daty w temacie e-maila z raportem (`{date}`).
 
-**Dzień miesiąca dla daty wystawienia** - np. `26`, jeśli faktury mają mieć datę jak w historycznym wzorze
+KSeF odrzuca fakturę, gdy data wystawienia (pole P_1) jest późniejsza niż dzień przyjęcia dokumentu. Komunikat brzmi: „Błąd weryfikacji semantyki dokumentu faktury” / „Data wystawienia faktury nie może być późniejsza niż data przyjęcia do systemu”. Dlatego stały dzień miesiąca (dawniej 26.) nie jest już używany. Zapisane wcześniej ustawienie `report_month_day` oraz zmienne `INVOICE_ISSUE_DATE_MODE` i `INVOICE_ISSUE_DAY_OF_MONTH` są ignorowane.
 
-**Data wykonania usługi** - taka sama jak data wystawienia albo ostatni dzień miesiąca raportu
+**Termin płatności** - nadal liczba dni od daty wystawienia.
+
+**DataWytworzeniaFa** - moment wygenerowania pliku XML, zapisany w UTC. To ten sam moment co kliknięcie, a nie stały dzień miesiąca.
+
+W raporcie Word linia `w MM.RRRR` zostaje miesiącem rozliczenia. Linie z datą dokumentu (`Data:`, `dnia`, `{data}`) dostają dzień wygenerowania raportu.
 
 ## Testowanie
 
@@ -195,6 +199,51 @@ flask send-demo-invoice --month 5 --year 2025 --trainer-id 1 --email-to twoj@mai
 
 7. Sprawdź komunikat o numerze KSeF lub numerach sesji
 8. Sprawdź w systemie KSeF czy faktura została przyjęta
+
+## Faktura z datą wsteczną
+
+Panel zawsze bierze dzień kliknięcia. Jedną fakturę za wskazany dzień (nie późniejszy niż dziś w Europe/Warsaw) można wystawić z kontenera, bez ponownego wysyłania raportu. Gdy KSeF jest włączony, polecenie od razu wysyła fakturę.
+
+Najpierw sprawdź identyfikator prowadzącego:
+
+```bash
+docker compose -f docker-compose.prod.yml exec web python -c "
+from app import create_app
+from model import Prowadzacy
+app = create_app()
+with app.app_context():
+    for trainer in Prowadzacy.query.all():
+        print(trainer.id, trainer.imie, trainer.nazwisko)
+"
+```
+
+Potem wystaw fakturę. Przykład: grudzień 2026, data wystawienia i sprzedaży 14.12.2026, prowadzący o id 1:
+
+```bash
+docker compose -f docker-compose.prod.yml exec web \
+  flask issue-invoice --month 12 --year 2026 --trainer-id 1 --issue-date 2026-12-14
+```
+
+To samo przez Pythona, funkcja `generate_and_send_invoice` (albo samo `create_invoice_from_monthly_report`, jeśli faktury nie trzeba wysyłać):
+
+```bash
+docker compose -f docker-compose.prod.yml exec web python -c "
+from datetime import date
+from app import create_app
+from invoice_helper import generate_and_send_invoice
+app = create_app()
+with app.app_context():
+    ok, result, error, _pdf = generate_and_send_invoice(
+        prowadzacy_id=1,
+        month=12,
+        year=2026,
+        issue_date=date(2026, 12, 14),
+    )
+    print(ok, result, error)
+"
+```
+
+Parametr `issue_date` przyjmuje `datetime.date` albo `datetime`. P_1 i P_6 dostają ten dzień, termin płatności liczy się od niego, a `DataWytworzeniaFa` zostaje chwilą uruchomienia polecenia. Data z przyszłości kończy się błędem i faktura nie jest wysyłana.
 
 ## Często zadawane pytania
 

@@ -1,7 +1,12 @@
-from docx import Document
-from docx.shared import Pt, Cm
+from datetime import date
 import logging
 import os
+import re
+
+from docx import Document
+from docx.shared import Pt, Cm
+
+from ksef_invoice import warsaw_today
 
 def ensure_template_exists(path: str) -> None:
     """Raise ``RuntimeError`` if template ``path`` does not exist."""
@@ -10,6 +15,72 @@ def ensure_template_exists(path: str) -> None:
         raise RuntimeError(f"Template file not found: {path}")
 
 logger = logging.getLogger(__name__)
+
+_PLACEHOLDER = re.compile(r"\{(?:data|date|data_dokumentu)\}", re.IGNORECASE)
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_PL_DATE = re.compile(r"\b\d{1,2}[./]\d{1,2}[./]\d{4}\b")
+_DATE_LABEL = re.compile(r"(?i)^(?:data(?:\s+\w+){0,3}|dnia)\b")
+_SIGNATURE_LINE = re.compile(r"(?i),\s*dnia\b")
+_DOTS = re.compile(r"[.\u2026]{3,}")
+
+
+def _stamp_text(text: str, day: date) -> str | None:
+    """Return updated text when this paragraph is a document date, else None."""
+    if not text or not text.strip():
+        return None
+    iso = day.isoformat()
+    polish = day.strftime("%d.%m.%Y")
+    stripped = text.strip()
+    if _PLACEHOLDER.search(text):
+        return _PLACEHOLDER.sub(iso, text)
+    if _ISO_DATE.fullmatch(stripped) or _PL_DATE.fullmatch(stripped):
+        return iso if _ISO_DATE.fullmatch(stripped) else polish
+    label = _DATE_LABEL.match(stripped)
+    if label:
+        body = stripped[label.end():].strip(" :.")
+        if not body or _ISO_DATE.fullmatch(body) or _PL_DATE.fullmatch(body) or _DOTS.fullmatch(body):
+            formatted = iso if _ISO_DATE.fullmatch(body or "") else polish
+            return f"{label.group(0)}: {formatted}"
+        return None
+    if _SIGNATURE_LINE.search(stripped):
+        updated = text
+        if _ISO_DATE.search(updated):
+            updated = _ISO_DATE.sub(iso, updated)
+        elif _PL_DATE.search(updated):
+            updated = _PL_DATE.sub(polish, updated)
+        elif _DOTS.search(updated):
+            updated = _DOTS.sub(polish, updated, count=1)
+        else:
+            updated = f"{text.rstrip()} {polish}"
+        return updated
+    return None
+
+
+def _stamp_paragraph(paragraph, day: date) -> None:
+    updated = _stamp_text(paragraph.text, day)
+    if updated is not None and updated != paragraph.text:
+        paragraph.text = updated
+
+
+def _stamp_document_date(doc, day: date) -> None:
+    """Put the generation date on document-date lines. The settlement month stays."""
+    for paragraph in doc.paragraphs:
+        _stamp_paragraph(paragraph, day)
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                for paragraph in cell.paragraphs:
+                    _stamp_paragraph(paragraph, day)
+    for section in doc.sections:
+        for part in (section.header, section.footer):
+            for paragraph in part.paragraphs:
+                _stamp_paragraph(paragraph, day)
+            for table in part.tables:
+                for row in table.rows:
+                    for cell in row.cells:
+                        for paragraph in cell.paragraphs:
+                            _stamp_paragraph(paragraph, day)
+
 
 def generuj_liste_obecnosci(data, czas, obecni, trener, podpis_path, nazwa_zajec=None, assistant_name=None, assistant_signature_path=None):
     template = "szablon.docx"
@@ -64,8 +135,12 @@ def generuj_liste_obecnosci(data, czas, obecni, trener, podpis_path, nazwa_zajec
 
     return doc
 
-def generuj_raport_miesieczny(prowadzacy, zajecia, szablon_path, podpis_dir, miesiac, rok):
+def generuj_raport_miesieczny(
+    prowadzacy, zajecia, szablon_path, podpis_dir, miesiac, rok, data_dokumentu=None
+):
     ensure_template_exists(szablon_path)
+    if data_dokumentu is None:
+        data_dokumentu = warsaw_today()
     doc = Document(szablon_path)
     logger.debug("Generowanie raportu dla miesiąca: %s rok: %s", miesiac, rok)
 
@@ -133,5 +208,6 @@ def generuj_raport_miesieczny(prowadzacy, zajecia, szablon_path, podpis_dir, mie
                 except Exception:
                     logger.exception("Błąd podpisu na dole")
 
+    _stamp_document_date(doc, data_dokumentu)
     return doc
 

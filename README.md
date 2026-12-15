@@ -97,9 +97,8 @@ Configure the following variables:
   - `INVOICE_NUMBER_PREFIX` – invoice number prefix (e.g., FV)
   - `INVOICE_NUMBER_COUNTER` – next invoice number within the current report month
   - `INVOICE_NUMBER_TEMPLATE` – numbering template using `{prefix}`, `{counter}`, `{counter_padded}`, `{month}`, `{month_padded}`, `{year}`
-  - `INVOICE_ISSUE_DATE_MODE` – `report_month_day` or `today`
-  - `INVOICE_ISSUE_DAY_OF_MONTH` – day of month used with `report_month_day`
-  - `INVOICE_SALE_DATE_MODE` – `issue_date` or `month_end`
+
+The invoice issue date (P_1), the sale date (P_6) and the date in the report e-mail are the day the user sends the report, in Europe/Warsaw. `DataWytworzeniaFa` is that same moment converted to UTC. Older settings `INVOICE_ISSUE_DATE_MODE`, `INVOICE_ISSUE_DAY_OF_MONTH` and `INVOICE_SALE_DATE_MODE` are ignored, including a stored `report_month_day` of the 26th. KSeF rejects an issue date later than the day it receives the invoice. The payment deadline is still that issue date plus `INVOICE_PAYMENT_DEADLINE_DAYS`. The line `w MM.RRRR` in the Word report stays the settlement month.
 
 When a monthly report is sent via email, the system automatically:
 1. Calculates total hours for the month
@@ -116,6 +115,30 @@ For an explicit end-to-end demo run there is also a CLI command:
 
 This command generates the monthly report buffer, builds the invoice, sends it to KSeF when enabled, and emails the report with the invoice PDF attached.
 
+To issue one invoice for a past date without sending the report again, from inside the running container:
+
+```bash
+docker compose -f docker-compose.prod.yml exec web \
+  flask issue-invoice --month 12 --year 2026 --trainer-id 1 --issue-date 2026-12-14
+```
+
+`--issue-date` is `YYYY-MM-DD` in Europe/Warsaw and cannot be in the future. The command uses the same send path as the panel: it submits to KSeF when `KSEF_ENABLED=1`. P_1 and P_6 are the given date, the payment deadline is counted from that date, and `DataWytworzeniaFa` stays the moment the command runs. The same call from Python:
+
+```bash
+docker compose -f docker-compose.prod.yml exec web python -c "
+from datetime import date
+from app import create_app
+from invoice_helper import generate_and_send_invoice
+app = create_app()
+with app.app_context():
+    ok, result, error, _pdf = generate_and_send_invoice(
+        prowadzacy_id=1, month=12, year=2026,
+        issue_date=date(2026, 12, 14),
+    )
+    print(ok, result, error)
+"
+```
+
 By default invoice numbers follow the Vest Media style: `PREFIXN/M/YYYY` (e.g., `A2/5/2026`). The counter is tracked separately for each report month. You can change this through `INVOICE_NUMBER_TEMPLATE`, for example to `PREFIX/NNN/MM/YYYY` using `{prefix}/{counter_padded}/{month_padded}/{year}`.
 
   - `REGISTRATION_EMAIL_SUBJECT` / `REGISTRATION_EMAIL_BODY` – templates for registration notifications (`{name}`, `{login}`, `{link}`).
@@ -125,8 +148,9 @@ By default invoice numbers follow the Vest Media style: `PREFIXN/M/YYYY` (e.g., 
 All of the above mail variables (except `EMAIL_RECIPIENT`) must be provided. `SMTP_PORT` has to be an integer and the application will refuse to start when any of these settings are missing or invalid.
 
 The placeholders shown above are substituted automatically when the e-mails are
-sent. For example, `{date}` is replaced with the list or report date,
-`{course}` with the course name and `{link}` with the appropriate URL.
+sent. For example, `{date}` is the attendance-list date, or the send date of a
+monthly report (Europe/Warsaw, `YYYY-MM-DD`). `{course}` is the course name
+and `{link}` is the appropriate URL.
 
 You can export them in your shell or copy `.env.example` to `.env` when using docker-compose.
 
