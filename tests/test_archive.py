@@ -175,12 +175,25 @@ def _login(client):
     )
 
 
-def test_archive_copies_edition_and_leaves_live_data(app):
+def test_archive_verifies_then_clears_and_resets_settings(app):
     ids = _seed(app)
     with app.app_context():
-        result = archive_current_edition()
-        assert Zajecia.query.count() == ids["live_sessions"]
-        assert Uczestnik.query.count() == ids["live_participants"]
+        db.session.add(Setting(key="invoice_number_counter", value="7"))
+        db.session.commit()
+        kept_ids = {
+            session.id
+            for session in Zajecia.query.filter(Zajecia.data >= datetime(2026, 4, 18))
+            if session.prowadzacy_id != ids["tester"]
+        }
+        users_before = Uzytkownik.query.count()
+        result = archive_current_edition(new_name="ShareOKO V", new_start=datetime(2027, 1, 10))
+        assert result.sessions_removed == 4
+        assert result.participants_removed == ids["live_participants"]
+        assert Zajecia.query.count() == 1
+        assert Zajecia.query.filter(Zajecia.data < datetime(2026, 4, 18)).count() == 1
+        assert Uczestnik.query.count() == 0
+        assert Prowadzacy.query.count() == 4
+        assert Uzytkownik.query.count() == users_before
         project = db.session.get(ArchivedProject, result.project_id)
         assert project.snapshot_complete is True
         assert project.total_hours == 60
@@ -190,20 +203,41 @@ def test_archive_copies_edition_and_leaves_live_data(app):
         assert "secret-token" not in (project.settings_json or "")
         names = {row.participant_name for row in project.participants}
         assert names == {"Zbigniew Haftka", "Anna Nowak", "Bcdfg Hjklm"}
-        assert {row.source_zajecia_id for row in project.sessions} == set(
-            session.id
-            for session in Zajecia.query.filter(Zajecia.data >= datetime(2026, 4, 18))
-            if session.prowadzacy_id != ids["tester"]
-        )
+        assert {row.source_zajecia_id for row in project.sessions} == kept_ids
         zbigniew = next(row for row in project.participants if row.participant_name == "Zbigniew Haftka")
         assert zbigniew.sessions_present == 1
         assert zbigniew.total_sessions == 1
         assert zbigniew.percent == 100
+        assert db.session.get(Setting, "course_name").value == "ShareOKO V"
+        assert db.session.get(Setting, "project_start_date").value == "2027-01-10"
+        assert db.session.get(Setting, "project_total_hours").value == "60"
+        assert db.session.get(Setting, "invoice_number_counter").value == "7"
+        assert db.session.get(Setting, "ksef_token").value == "secret-token"
         stored = list(Path(app.config["ARCHIVE_FILES_DIR"]).rglob("*"))
         payloads = {path.read_bytes() for path in stored if path.is_file()}
         assert b"may-report" in payloads
         assert b"march-report" not in payloads
         assert b"<Old/>" not in {path.read_text(encoding="utf-8") for path in stored if path.suffix == ".xml"}
+
+
+def test_failed_snapshot_deletes_nothing(app, monkeypatch):
+    _seed(app)
+
+    def boom(*_args, **_kwargs):
+        raise ArchiveError("verify failed")
+
+    monkeypatch.setattr("archive_service._verify_snapshot", boom)
+    with app.app_context():
+        before_sessions = Zajecia.query.count()
+        before_people = Uczestnik.query.count()
+        with pytest.raises(ArchiveError, match="verify failed"):
+            archive_current_edition()
+        assert Zajecia.query.count() == before_sessions
+        assert Uczestnik.query.count() == before_people
+        assert ArchivedProject.query.count() == 0
+        assert db.session.get(Setting, "course_name").value == "ShareOKO IV"
+        copied = [path for path in Path(app.config["ARCHIVE_FILES_DIR"]).rglob("*") if path.is_file()]
+        assert copied == []
 
 
 def test_admin_archive_pages_export_and_download(app, client):
@@ -254,7 +288,9 @@ def test_admin_archive_pages_export_and_download(app, client):
         project = ArchivedProject.query.one()
         project_id = project.id
         document_id = project.documents[0].id
-        assert Zajecia.query.count() == ids["live_sessions"]
+        assert Zajecia.query.count() == 1
+        assert Uczestnik.query.count() == 0
+        assert Prowadzacy.query.count() == 4
 
     csv_resp = client.get(f"/admin/archiwum/{project_id}/eksport.csv?tabela=obecnosci")
     assert csv_resp.status_code == 200
@@ -352,7 +388,51 @@ def test_upgrade_shareoko_iv_is_idempotent_and_keeps_shareoko_iii(app):
         db.session.commit()
         fourth_run = upgrade_shareoko_iv()
         assert fourth_run.sessions_added == 0
+        assert fourth_run.sessions_removed == 0
         assert ArchivedSession.query.filter_by(project_id=2).count() == session_count
+
+
+def test_upgrade_then_reset_clears_after_a_verified_snapshot(app):
+    _seed(app)
+    with app.app_context():
+        db.session.add(Setting(key="invoice_number_counter", value="4"))
+        db.session.add(ArchivedProject(name="ShareOko III", archived_at=datetime(2026, 4, 1)))
+        db.session.flush()
+        fourth = ArchivedProject(name="ShareOKO IV", archived_at=datetime(2026, 12, 1))
+        db.session.add(fourth)
+        db.session.flush()
+        db.session.add(
+            ArchivedParticipant(
+                project_id=fourth.id,
+                participant_name="Zbigniew Haftka",
+                trainer_name="Dawid Suchodolski",
+                sessions_present=9,
+                total_sessions=10,
+                percent=90,
+            )
+        )
+        db.session.commit()
+        result = upgrade_shareoko_iv(
+            then_reset=True,
+            new_name="ShareOKO V",
+            new_start=datetime(2027, 2, 1),
+            new_total_hours=40,
+        )
+        assert result.sessions_added == 3
+        assert result.sessions_removed == 4
+        assert Uczestnik.query.count() == 0
+        assert Zajecia.query.filter(Zajecia.data >= datetime(2026, 4, 18)).count() == 0
+        assert Zajecia.query.filter(Zajecia.data < datetime(2026, 4, 18)).count() == 1
+        assert Prowadzacy.query.count() == 4
+        assert ArchivedSession.query.filter_by(project_id=fourth.id).count() == 3
+        kept = ArchivedParticipant.query.filter_by(project_id=fourth.id, participant_name="Zbigniew Haftka").one()
+        assert kept.percent == 90
+        assert db.session.get(Setting, "course_name").value == "ShareOKO V"
+        assert db.session.get(Setting, "project_start_date").value == "2027-02-01"
+        assert db.session.get(Setting, "project_total_hours").value == "40"
+        assert db.session.get(Setting, "invoice_number_counter").value == "4"
+        assert db.session.get(Setting, "ksef_token").value == "secret-token"
+        assert ArchivedProject.query.filter_by(name="ShareOko III").one().snapshot_complete is False
 
 
 def test_upgrade_command_and_reset_are_separate(app):
@@ -377,11 +457,30 @@ def test_upgrade_command_and_reset_are_separate(app):
         assert Zajecia.query.count() == before_sessions
         assert ArchivedSession.query.filter_by(project_id=2).count() == 3
 
-    archived = runner.invoke(args=["archive-edition", "--name", "Kopia testowa"])
+    refused_archive = runner.invoke(args=["archive-edition", "--name", "Kopia testowa"])
+    assert refused_archive.exit_code != 0
+    assert "Re-run with --yes" in refused_archive.output
+    with app.app_context():
+        assert Zajecia.query.count() == before_sessions
+
+    archived = runner.invoke(
+        args=[
+            "archive-edition",
+            "--yes",
+            "--name",
+            "Kopia testowa",
+            "--new-name",
+            "ShareOKO V",
+            "--new-start-date",
+            "2027-01-01",
+        ]
+    )
     assert archived.exit_code == 0, archived.output
     with app.app_context():
         assert ArchivedProject.query.filter_by(name="Kopia testowa").count() == 1
-        assert Zajecia.query.count() == before_sessions
+        assert Zajecia.query.filter(Zajecia.data >= datetime(2026, 4, 18)).count() == 0
+        assert db.session.get(Setting, "course_name").value == "ShareOKO V"
+        assert db.session.get(Setting, "project_total_hours").value == "60"
 
     reset = runner.invoke(args=["reset-edition", "--yes"])
     assert reset.exit_code == 0, reset.output

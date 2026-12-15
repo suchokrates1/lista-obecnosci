@@ -31,6 +31,8 @@ from archive_service import (
     incomplete_archive_named,
     render_csv,
     render_xlsx,
+    parse_cli_date,
+    parse_optional_hours,
     reset_current_edition,
     reset_phrase_matches,
     reset_preview,
@@ -794,10 +796,10 @@ def admin_archiwum():
 @routes_bp.route("/admin/archiwum/nowy", methods=["GET", "POST"])
 @role_required("admin")
 def admin_archive_new():
-    """Archive the current edition. This never deletes live rows."""
+    """Archive the edition, then clear it and prepare the next one."""
     if request.method == "POST":
         if request.form.get("confirm_archive") != "1":
-            flash("Zaznacz potwierdzenie. Archiwizacja niczego nie usuwa.", "danger")
+            flash("Zaznacz potwierdzenie. Bez niego nic nie zostanie usunięte.", "danger")
             return redirect(url_for("routes.admin_archive_new"))
         selected = {int(value) for value in request.form.getlist("include_trainer") if value.isdigit()}
         excluded = {
@@ -806,11 +808,15 @@ def admin_archive_new():
             if trainer.id not in selected
         }
         try:
+            new_start_raw = (request.form.get("new_start_date") or "").strip()
             result = archive_current_edition(
                 name=(request.form.get("name") or "").strip() or None,
                 exclude_trainer_ids=excluded,
                 include_test_trainers=True,
                 exclude_test_participants=request.form.get("exclude_test_participants") == "1",
+                new_name=(request.form.get("new_name") or "").strip() or None,
+                new_start=parse_cli_date(new_start_raw) if new_start_raw else None,
+                new_total_hours=parse_optional_hours(request.form.get("new_total_hours")),
             )
         except ArchiveError as exc:
             flash(str(exc), "danger")
@@ -818,18 +824,27 @@ def admin_archive_new():
         flash(
             f"Zarchiwizowano {result.name}: {result.sessions_added} zajęć, "
             f"{result.participants_added} uczestników, {result.documents_added} plików. "
-            "Dane na żywo zostały na miejscu.",
+            f"Usunięto {result.sessions_removed} zajęć, {result.participants_removed} uczestników "
+            f"i {result.attendance_removed} obecności. Prowadzący i archiwum zostały.",
             "success",
         )
         return redirect(url_for("routes.admin_archiwum_detail", project_id=result.project_id))
 
     course_name = current_course_name()
+    hours_row = db.session.get(Setting, "project_total_hours")
+    total_hours = ""
+    if hours_row is not None and hours_row.value:
+        total_hours = hours_row.value
+    elif os.getenv("PROJECT_TOTAL_HOURS"):
+        total_hours = os.environ["PROJECT_TOTAL_HOURS"]
     return render_template(
         "admin_archiwum_nowy.html",
         trainers=trainer_choices(),
         course_name=course_name,
         start=edition_start(),
         incomplete=incomplete_archive_named(course_name),
+        reset_info=reset_preview(),
+        total_hours=total_hours,
     )
 
 
@@ -841,8 +856,7 @@ def admin_archive_reset():
         request.form.get("confirm_phrase", "")
     ):
         flash(
-            "Reset anulowany. Wpisz dokładną nazwę bieżącej edycji i zaznacz potwierdzenie. "
-            "Archiwizacja sama z siebie niczego nie kasuje.",
+            "Reset anulowany. Wpisz dokładną nazwę bieżącej edycji i zaznacz potwierdzenie.",
             "danger",
         )
         return redirect(url_for("routes.admin_archiwum"))
@@ -871,17 +885,35 @@ def admin_archiwum_upgrade(project_id):
     if request.form.get("confirm_upgrade") != "1":
         flash("Zaznacz potwierdzenie uzupełnienia archiwum.", "danger")
         return redirect(url_for("routes.admin_archiwum_detail", project_id=project_id))
+    then_reset = request.form.get("then_reset") == "1"
+    if then_reset and request.form.get("confirm_clear") != "1":
+        flash("Zaznacz potwierdzenie czyszczenia edycji. Nic nie zostało usunięte.", "danger")
+        return redirect(url_for("routes.admin_archiwum_detail", project_id=project_id))
     try:
-        result = upgrade_shareoko_iv(project_id=project_id)
+        new_start_raw = (request.form.get("new_start_date") or "").strip()
+        result = upgrade_shareoko_iv(
+            project_id=project_id,
+            then_reset=then_reset,
+            new_name=(request.form.get("new_name") or "").strip() or None,
+            new_start=parse_cli_date(new_start_raw) if new_start_raw else None,
+            new_total_hours=parse_optional_hours(request.form.get("new_total_hours")),
+        )
     except ArchiveError as exc:
         flash(str(exc), "danger")
         return redirect(url_for("routes.admin_archiwum_detail", project_id=project_id))
-    flash(
-        f"Uzupełniono {result.name}: +{result.sessions_added} zajęć, "
-        f"+{result.participants_added} uczestników, +{result.attendance_added} obecności, "
-        f"+{result.documents_added} plików. Nic nie zostało usunięte.",
-        "success",
-    )
+    if then_reset:
+        flash(
+            f"Uzupełniono {result.name} i wyczyszczono edycję: "
+            f"usunięto {result.sessions_removed} zajęć i {result.participants_removed} uczestników.",
+            "success",
+        )
+    else:
+        flash(
+            f"Uzupełniono {result.name}: +{result.sessions_added} zajęć, "
+            f"+{result.participants_added} uczestników, +{result.attendance_added} obecności, "
+            f"+{result.documents_added} plików. Dane na żywo zostały.",
+            "success",
+        )
     return redirect(url_for("routes.admin_archiwum_detail", project_id=project_id))
 
 

@@ -57,18 +57,18 @@
 
   <a href="{{ url_for('routes.admin_dashboard') }}" class="btn btn-secondary">Powrót</a>
 
-  <div class="card border-danger mt-5">
+  <details class="card border-danger mt-5">
+    <summary class="card-header text-danger">Opcja zaawansowana: wyczyść edycję bez archiwizacji</summary>
     <div class="card-body">
-      <h3 class="h5 card-title text-danger">Wyczyść bieżącą edycję</h3>
       <p class="mb-2">
-        To osobna operacja. Archiwizacja jej nie wykonuje.
+        Zwykła archiwizacja sama czyści edycję po udanej kopii. Ten formularz kasuje dane bez nowej kopii.
         Usunie uczestników, obecności oraz zajęcia
-        {% if reset_info.start %}od {{ reset_info.start.strftime('%Y-%m-%d') }}{% else %}bez daty początkowej (wszystkie){% endif %}.
-        Zostanie {{ reset_info.sessions }} zajęć i {{ reset_info.participants }} uczestników.
+        {% if reset_info.start %}od {{ reset_info.start.strftime('%Y-%m-%d') }}{% else %}bez daty początkowej (wszystkie){% endif %}:
+        {{ reset_info.sessions }} zajęć i {{ reset_info.participants }} uczestników.
         {% if reset_info.kept_sessions %}
           Starsze zajęcia ({{ reset_info.kept_sessions }}) zostaną.
         {% endif %}
-        Prowadzący, konta i archiwum zostaną.
+        Prowadzący, konta, ustawienia i archiwum zostaną.
       </p>
       <form method="post" action="{{ url_for('routes.admin_archive_reset') }}" onsubmit="return confirm('To usunie obecności, zajęcia tej edycji i uczestników. Archiwum zostanie. Kontynuować?');">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -83,5 +83,5 @@
         <button type="submit" class="btn btn-danger">Wyczyść edycję</button>
       </form>
     </div>
-  </div>
+  </details>
 {% endblock %}

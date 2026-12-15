@@ -232,7 +232,7 @@ sessions.
 
 ## Archiving an edition
 
-An edition is the current project: `course_name`, `project_total_hours` and `project_start_date` (for example ShareOKO IV). Archiving copies that edition into its own tables and does not delete live attendance, sessions or participants.
+An edition is the current project: `course_name`, `project_total_hours` and `project_start_date` (for example ShareOKO IV). **Archiwizuj edycję** copies that edition, checks that the copy matches the live rows, and only then clears the live edition and prepares the next one. If the copy or the check fails, nothing is deleted.
 
 The copy stores:
 
@@ -248,43 +248,44 @@ Relational tables (`archived_session`, `archived_attendance`, `archived_document
 
 Unapproved users whose names are random letter strings (single letters, keyboard walks such as `asdf`, placeholders such as `test`) are left out, together with random-letter participants that belong to an unapproved account. Approved trainers and trainers without a user account are kept, including the real ShareOKO names. On the archive form those test trainers start unchecked, and the participant filter is a checkbox. From the shell, pass `--include-test-accounts` to keep them or repeat `--exclude-trainer <id>` to drop someone else.
 
-In the admin panel use **Archiwizuj edycję**. The form asks for confirmation. Submitting it only copies data.
+In the admin panel **Archiwizuj edycję** asks for confirmation and shows how many sessions and participants will be removed. The form can set the next edition's name, start date and hour limit. A blank name or start date clears that setting. A blank hour limit keeps the current one. Trainers, user accounts, the invoice counter, KSeF settings and the archive stay. Sessions dated before `project_start_date` stay too.
 
-Clearing the live edition is a separate button at the bottom of **Archiwum**, and a separate command. It asks for the project name. It deletes participants, their attendance, and sessions on or after `project_start_date`. Older sessions, trainers, users and the archive stay.
+Unchecked trainers are left out of the copy, but the clear still removes every session of the edition and every participant. Do not uncheck a real trainer.
 
 ### archive-edition
 
+`--yes` is required because the command deletes the live edition after the snapshot checks out.
+
 ```bash
-flask archive-edition
-flask archive-edition --name "ShareOKO IV" --exclude-trainer 12
-flask archive-edition --include-test-accounts
+flask archive-edition --yes
+flask archive-edition --yes --name "ShareOKO IV" --new-name "ShareOKO V" --new-start-date 2027-01-01
+flask archive-edition --yes --include-test-accounts
 ```
+
+Without `--yes` the command stops and deletes nothing. `--new-total-hours` changes the hour limit; omitting it keeps the current limit.
 
 ### upgrade-shareoko-iv
 
-ShareOKO IV was first archived as summary stats only (`ArchivedProject` id 2) while the live sessions remained. This command attaches the full snapshot to that row. It reads sessions from `project_start_date`, then from a start date already stored on the archive, and otherwise from 2026-04-18. It matches existing participant rows by name and trainer, keeps their summary numbers, and skips rows it already copied. Run it again and it adds nothing new.
+ShareOKO IV was first archived as summary stats only (`ArchivedProject` id 2) while the live sessions remained. This command attaches the full snapshot to that row. It reads sessions from `--start-date`, then from a start date already stored on the archive, then from `project_start_date`, and otherwise from 2026-04-18. It matches existing participant rows by name and trainer, keeps their summary numbers, and skips rows it already copied. Run it again and it adds nothing new.
 
-```bash
-flask upgrade-shareoko-iv
-flask upgrade-shareoko-iv --project-id 2 --start-date 2026-04-18
-```
-
-On the production host, after this change is deployed:
+On the production host, after this change is deployed, fill the existing archive and then clear the live edition in one step:
 
 ```bash
 cd /home/suchokrates1/obecnosc
-docker compose -f docker-compose.prod.yml run --rm web flask upgrade-shareoko-iv --start-date 2026-04-18
+docker compose -f docker-compose.prod.yml run --rm web flask upgrade-shareoko-iv --then-reset --start-date 2026-04-18
 ```
 
-Do this before changing `course_name` or `project_start_date` for the next edition. The command refuses to touch an archive that is not named ShareOKO IV, so ShareOKO III stays stats-only.
+Optional `--new-name`, `--new-start-date` and `--new-total-hours` set the next edition. Without them the name and start date are cleared and the hour limit stays. Without `--then-reset` the command only fills the archive and leaves live data in place. Do not use **Archiwizuj edycję** for this existing ShareOKO IV row: that would create a second archive. The command refuses to touch an archive that is not named ShareOKO IV, so ShareOKO III stays stats-only.
 
 ### reset-edition
+
+Advanced clear without making a new archive. Settings are not changed.
 
 ```bash
 flask reset-edition --yes
 ```
 
-Without `--yes` the command stops and deletes nothing.
+Without `--yes` the command stops and deletes nothing. The same form is hidden under **Opcja zaawansowana** on the archive page.
 
 ## Command-line usage
 

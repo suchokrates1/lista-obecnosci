@@ -36,14 +36,37 @@
       <p class="mb-2">
         Ten wpis ma zbiorcze statystyki. Można dociągnąć zajęcia, obecności, uczestników i pliki
         z danych na żywo od {{ upgrade_start.strftime('%Y-%m-%d') }}.
-        Istniejące statystyki uczestników zostaną. Nic nie zostanie usunięte.
-        Powtórzenie nie dubluje wierszy.
+        Istniejące statystyki uczestników zostaną. Powtórzenie nie dubluje wierszy.
+        Samo uzupełnienie nic nie usuwa. Zaznaczenie czyszczenia robi to dopiero po udanej kopii:
+        {{ reset_info.sessions }} zajęć i {{ reset_info.participants }} uczestników.
       </p>
-      <form method="post" action="{{ url_for('routes.admin_archiwum_upgrade', project_id=project.id) }}" onsubmit="return confirm('Uzupełnić archiwum pełną kopią danych na żywo? Nic nie zostanie usunięte.');">
+      <form method="post" action="{{ url_for('routes.admin_archiwum_upgrade', project_id=project.id) }}" onsubmit="return confirm(this.then_reset.checked ? 'Uzupełnić archiwum, a potem usunąć {{ reset_info.sessions }} zajęć i {{ reset_info.participants }} uczestników?' : 'Uzupełnić archiwum? Dane na żywo zostaną.');">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="form-check mb-3">
           <input class="form-check-input" type="checkbox" value="1" id="confirm_upgrade" name="confirm_upgrade" required>
           <label class="form-check-label" for="confirm_upgrade">Potwierdzam uzupełnienie archiwum ShareOKO IV.</label>
+        </div>
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" value="1" id="then_reset" name="then_reset">
+          <label class="form-check-label" for="then_reset">Po uzupełnieniu wyczyść bieżącą edycję i przygotuj następną.</label>
+        </div>
+        <div class="row mb-3">
+          <div class="col-md-4">
+            <label class="form-label" for="upgrade-new-name">Nazwa nowej edycji</label>
+            <input class="form-control" id="upgrade-new-name" name="new_name">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" for="upgrade-new-start">Data rozpoczęcia</label>
+            <input class="form-control" id="upgrade-new-start" name="new_start_date" type="date">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" for="upgrade-new-hours">Limit godzin</label>
+            <input class="form-control" id="upgrade-new-hours" name="new_total_hours" placeholder="{{ total_hours }}">
+          </div>
+        </div>
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" value="1" id="confirm_clear" name="confirm_clear">
+          <label class="form-check-label" for="confirm_clear">Potwierdzam usunięcie danych na żywo. Wymagane tylko razem z czyszczeniem.</label>
         </div>
         <button type="submit" class="btn btn-primary">Uzupełnij snapshot</button>
       </form>

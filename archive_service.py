@@ -93,6 +93,9 @@ class ArchiveResult:
     participants_added: int
     attendance_added: int
     documents_added: int
+    sessions_removed: int = 0
+    participants_removed: int = 0
+    attendance_removed: int = 0
 
 
 @dataclass
@@ -272,6 +275,8 @@ def detail_context(project: ArchivedProject) -> dict:
         "has_details": bool(sessions or documents),
         "show_upgrade": is_shareoko_iv(project.name) and not sessions,
         "upgrade_start": resolve_upgrade_start(project, None),
+        "reset_info": reset_preview(),
+        "total_hours": _setting_value("project_total_hours"),
     }
 
 
@@ -445,12 +450,30 @@ def archive_current_edition(
     exclude_trainer_ids: set[int] | None = None,
     include_test_trainers: bool = False,
     exclude_test_participants: bool = True,
+    new_name: str | None = None,
+    new_start: datetime | None = None,
+    new_total_hours: float | None = None,
 ) -> ArchiveResult:
-    """Copy the current edition into a new archive row. Live data stays."""
+    """Snapshot the edition, check the copy, then clear it and open the next one.
+
+    The database work is one transaction. Copied report and invoice files are
+    removed again when that transaction rolls back. A failed snapshot deletes
+    nothing.
+    """
 
     project_name = (name or current_course_name()).strip()
     if not project_name:
         raise ArchiveError("Brak nazwy projektu. Ustaw course_name albo podaj nazwę.")
+    existing = _archive_named(project_name)
+    if existing is not None:
+        raise ArchiveError(
+            f"Archiwum „{existing.name}” już istnieje (id {existing.id}). "
+            "Dla ShareOKO IV uruchom "
+            "flask upgrade-shareoko-iv --then-reset --start-date 2026-04-18, "
+            "żeby uzupełnić ten wpis i dopiero potem wyczyścić edycję."
+        )
+    window_start = edition_start()
+    created_files: list[Path] = []
     try:
         project = ArchivedProject(
             name=project_name,
@@ -461,17 +484,36 @@ def archive_current_edition(
         db.session.flush()
         counts = _snapshot_into(
             project,
-            start=edition_start(),
+            start=window_start,
             exclude_trainer_ids=exclude_trainer_ids or set(),
             include_test_trainers=include_test_trainers,
             exclude_test_participants=exclude_test_participants,
             preserve_existing_stats=False,
             pin_course_name=False,
+            created_files=created_files,
+            commit=False,
         )
+        removed = _delete_live_edition(window_start)
+        pending_env = _apply_next_edition_settings(
+            new_name=new_name,
+            new_start=new_start,
+            new_total_hours=new_total_hours,
+        )
+        db.session.commit()
     except Exception:
         db.session.rollback()
+        _discard_copied_files(created_files)
         raise
-    return ArchiveResult(project.id, project.name, True, *counts)
+    os.environ.update(pending_env)
+    return ArchiveResult(
+        project.id,
+        project.name,
+        True,
+        *counts,
+        sessions_removed=removed.sessions_deleted,
+        participants_removed=removed.participants_deleted,
+        attendance_removed=removed.attendance_deleted,
+    )
 
 
 def resolve_upgrade_start(project: ArchivedProject, explicit: datetime | None) -> datetime:
@@ -507,16 +549,22 @@ def upgrade_shareoko_iv(
     include_test_trainers: bool = False,
     exclude_test_participants: bool = True,
     exclude_trainer_ids: set[int] | None = None,
+    then_reset: bool = False,
+    new_name: str | None = None,
+    new_start: datetime | None = None,
+    new_total_hours: float | None = None,
 ) -> ArchiveResult:
     """Fill an existing ShareOKO IV stats archive from live edition data.
 
     Running this again adds only rows that are still missing. Participant
     summary stats already stored on the archive are left as they were.
-    ShareOKO III is refused by the name check.
+    ShareOKO III is refused by the name check. ``then_reset`` clears the live
+    edition and opens the next one only after the snapshot checks out.
     """
 
     project = load_shareoko_iv(project_id)
     window_start = resolve_upgrade_start(project, start)
+    created_files: list[Path] = []
     try:
         counts = _snapshot_into(
             project,
@@ -526,21 +574,58 @@ def upgrade_shareoko_iv(
             exclude_test_participants=exclude_test_participants,
             preserve_existing_stats=True,
             pin_course_name=True,
+            created_files=created_files,
+            commit=not then_reset,
         )
+        removed = ResetResult(0, 0, 0)
+        pending_env: dict[str, str] = {}
+        if then_reset:
+            removed = _delete_live_edition(window_start)
+            pending_env = _apply_next_edition_settings(
+                new_name=new_name,
+                new_start=new_start,
+                new_total_hours=new_total_hours,
+            )
+            db.session.commit()
     except Exception:
         db.session.rollback()
+        _discard_copied_files(created_files)
         raise
-    return ArchiveResult(project.id, project.name, False, *counts)
+    if then_reset:
+        os.environ.update(pending_env)
+    return ArchiveResult(
+        project.id,
+        project.name,
+        False,
+        *counts,
+        sessions_removed=removed.sessions_deleted,
+        participants_removed=removed.participants_deleted,
+        attendance_removed=removed.attendance_deleted,
+    )
 
 
 def reset_current_edition() -> ResetResult:
     """Delete the live edition roster, its sessions and attendance.
 
-    Sessions dated before ``project_start_date`` stay, as do trainers, users
-    and every archive row. This is never called from the archive action.
+    Sessions dated before ``project_start_date`` stay, as do trainers, users,
+    edition settings and every archive row. Archiving uses the same delete
+    after a verified snapshot; this command skips the snapshot.
     """
 
-    start = edition_start()
+    removed = _delete_live_edition(edition_start())
+    db.session.commit()
+    logger.info(
+        "Reset live edition sessions=%s participants=%s attendance=%s",
+        removed.sessions_deleted,
+        removed.participants_deleted,
+        removed.attendance_deleted,
+    )
+    return removed
+
+
+def _delete_live_edition(start: datetime | None) -> ResetResult:
+    """Remove edition sessions, all participants and their attendance. No commit."""
+
     session_query = Zajecia.query
     if start is not None:
         session_query = session_query.filter(Zajecia.data >= start)
@@ -557,15 +642,60 @@ def reset_current_edition() -> ResetResult:
         db.session.delete(session)
     for person in participants:
         db.session.delete(person)
-    db.session.commit()
-    logger.info(
-        "Reset live edition start=%s sessions=%s participants=%s attendance=%s",
-        start,
-        len(sessions),
-        len(participants),
-        attendance_deleted,
-    )
     return ResetResult(len(sessions), len(participants), attendance_deleted)
+
+
+def _apply_next_edition_settings(
+    *,
+    new_name: str | None,
+    new_start: datetime | None,
+    new_total_hours: float | None,
+) -> dict[str, str]:
+    """Set the live edition up for the next project.
+
+    A missing name or start date clears that setting. The hour limit stays
+    unless a new one is given. Invoice counters and KSeF settings are untouched.
+    The returned mapping is applied to the environment only after commit.
+    """
+
+    pending = {
+        "COURSE_NAME": (new_name or "").strip(),
+        "PROJECT_START_DATE": "" if new_start is None else new_start.date().isoformat(),
+    }
+    _write_setting("course_name", pending["COURSE_NAME"])
+    _write_setting("project_start_date", pending["PROJECT_START_DATE"])
+    if new_total_hours is not None:
+        if float(new_total_hours).is_integer():
+            hours = str(int(new_total_hours))
+        else:
+            hours = str(new_total_hours)
+        _write_setting("project_total_hours", hours)
+        pending["PROJECT_TOTAL_HOURS"] = hours
+    return pending
+
+
+def _write_setting(key: str, value: str) -> None:
+    row = db.session.get(Setting, key)
+    if row is None:
+        db.session.add(Setting(key=key, value=value))
+    else:
+        row.value = value
+
+
+def _archive_named(name: str) -> ArchivedProject | None:
+    target = _norm(name)
+    if not target:
+        return None
+    for project in ArchivedProject.query.order_by(ArchivedProject.id).all():
+        if _norm(project.name) == target:
+            return project
+    return None
+
+
+def _discard_copied_files(paths: list[Path]) -> None:
+    for path in paths:
+        path.unlink(missing_ok=True)
+    paths.clear()
 
 
 def _snapshot_into(
@@ -577,6 +707,8 @@ def _snapshot_into(
     exclude_test_participants: bool,
     preserve_existing_stats: bool,
     pin_course_name: bool,
+    created_files: list[Path] | None = None,
+    commit: bool = True,
 ) -> tuple[int, int, int, int]:
     trainers = _select_trainers(exclude_trainer_ids, include_test_trainers)
     if Prowadzacy.query.count() and not trainers:
@@ -587,7 +719,8 @@ def _snapshot_into(
     trainer_ids = [trainer.id for trainer in trainers]
     live_sessions = _edition_sessions(trainer_ids, start)
     live_participants = _edition_participants(trainers, exclude_test_participants)
-    created_files: list[Path] = []
+    if created_files is None:
+        created_files = []
     try:
         sessions_added, session_by_source = _ensure_sessions(project, live_sessions)
         participants_added, participant_by_source, created_participants = _ensure_participants(
@@ -611,11 +744,14 @@ def _snapshot_into(
         )
         _fill_metadata(project, start, pin_course_name, list(session_by_source.values()))
         project.snapshot_complete = True
-        db.session.commit()
+        db.session.flush()
+        _verify_snapshot(project, live_sessions, live_participants)
+        if commit:
+            db.session.commit()
+            created_files.clear()
     except Exception:
         db.session.rollback()
-        for path in created_files:
-            path.unlink(missing_ok=True)
+        _discard_copied_files(created_files)
         raise
     logger.info(
         "Archived project id=%s name=%s sessions+%s participants+%s attendance+%s documents+%s",
@@ -627,6 +763,71 @@ def _snapshot_into(
         documents_added,
     )
     return sessions_added, participants_added, attendance_added, documents_added
+
+
+def _verify_snapshot(
+    project: ArchivedProject,
+    live_sessions: list[Zajecia],
+    live_participants: list[Uczestnik],
+) -> None:
+    """Require every included live row to appear exactly once in the snapshot."""
+
+    expected_sessions = [session for session in live_sessions if session.data is not None]
+    archived_sessions = ArchivedSession.query.filter_by(project_id=project.id).all()
+    archived_participants = ArchivedParticipant.query.filter_by(project_id=project.id).all()
+    archived_attendance = ArchivedAttendance.query.filter_by(project_id=project.id).all()
+
+    session_counts: dict[int, int] = defaultdict(int)
+    for row in archived_sessions:
+        if row.source_zajecia_id is not None:
+            session_counts[row.source_zajecia_id] += 1
+    missing_sessions = [
+        session.id for session in expected_sessions if session_counts.get(session.id) != 1
+    ]
+
+    participant_counts: dict[int, int] = defaultdict(int)
+    for row in archived_participants:
+        if row.source_uczestnik_id is not None:
+            participant_counts[row.source_uczestnik_id] += 1
+    missing_participants = [
+        person.id for person in live_participants if participant_counts.get(person.id) != 1
+    ]
+
+    included_ids = {person.id for person in live_participants}
+    expected_pairs = []
+    for session in expected_sessions:
+        for person in session.obecni:
+            if person.id in included_ids:
+                expected_pairs.append((session.id, person.id))
+    session_by_source = {
+        row.source_zajecia_id: row
+        for row in archived_sessions
+        if row.source_zajecia_id is not None
+    }
+    participant_by_source = {
+        row.source_uczestnik_id: row
+        for row in archived_participants
+        if row.source_uczestnik_id is not None
+    }
+    archived_pairs = {(row.session_id, row.participant_id) for row in archived_attendance}
+    missing_attendance = 0
+    for source_session_id, source_participant_id in expected_pairs:
+        archived_session = session_by_source.get(source_session_id)
+        archived_participant = participant_by_source.get(source_participant_id)
+        pair = (
+            None if archived_session is None else archived_session.id,
+            None if archived_participant is None else archived_participant.id,
+        )
+        if pair not in archived_pairs:
+            missing_attendance += 1
+
+    if missing_sessions or missing_participants or missing_attendance:
+        raise ArchiveError(
+            "Weryfikacja kopii nie powiodła się: "
+            f"zajęcia {len(expected_sessions) - len(missing_sessions)}/{len(expected_sessions)}, "
+            f"uczestnicy {len(live_participants) - len(missing_participants)}/{len(live_participants)}, "
+            f"brakujące obecności {missing_attendance}. Nic nie zostało usunięte."
+        )
 
 
 def _select_trainers(exclude_trainer_ids: set[int], include_test_trainers: bool) -> list[Prowadzacy]:
@@ -1108,6 +1309,16 @@ def _column_letter(number: int) -> str:
         number, remainder = divmod(number - 1, 26)
         letters = chr(65 + remainder) + letters
     return letters
+
+
+def parse_optional_hours(value: str | None) -> float | None:
+    text = (value or "").strip().replace(",", ".")
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError as exc:
+        raise ArchiveError("Niepoprawny limit godzin.") from exc
 
 
 def parse_cli_date(value: str | None) -> datetime | None:
